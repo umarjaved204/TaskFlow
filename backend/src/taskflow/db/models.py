@@ -79,6 +79,8 @@ class Job(Base):
         # For listing newest first, by application or by queue.
         Index(None, "application_id", "id"),
         Index(None, "queue_id", "id"),
+        # For the dispatcher, which looks for pending jobs every second.
+        Index("ix_jobs_pending", "ready_at", postgresql_where=text("status = 'pending'")),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
