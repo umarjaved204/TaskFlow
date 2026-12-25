@@ -1,0 +1,103 @@
+from datetime import datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from taskflow.api.auth import CurrentApplication
+from taskflow.api.errors import ErrorBody
+from taskflow.api.v1.queues import NAME_PATTERN
+from taskflow.domain.json_values import check_json
+from taskflow.domain.states import JobStatus
+from taskflow.services import jobs
+
+router = APIRouter(
+    prefix="/jobs",
+    tags=["jobs"],
+    responses={status: {"model": ErrorBody} for status in (401, 404, 422)},
+)
+
+
+def _storable(value: object) -> object:
+    check_json(value)
+    return value
+
+
+class JobSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    queue: str = Field(pattern=NAME_PATTERN, examples=["emails"])
+    task: str = Field(
+        pattern=r"^[A-Za-z0-9_.:-]{1,200}$",
+        examples=["send_email"],
+        description="The name the worker registered its handler under",
+    )
+    payload: Annotated[Any, AfterValidator(_storable)] = Field(
+        default=None, description="Any JSON value, up to 256 KB", examples=[{"to": "a@example.com"}]
+    )
+    timeout_seconds: int | None = Field(
+        default=None, ge=1, le=3600, description="Defaults to the queue's setting"
+    )
+
+
+class JobSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    queue: str
+    task: str
+    status: JobStatus
+    timeout_seconds: int
+    ready_at: datetime
+    created_at: datetime
+
+
+class JobOut(JobSummary):
+    payload: Any
+
+
+class JobPage(BaseModel):
+    items: list[JobSummary]
+    next_cursor: UUID | None = Field(description="Pass as cursor to get the next, older page")
+
+
+@router.post("", status_code=201, responses={413: {"model": ErrorBody}})
+def submit_job(request: Request, application_id: CurrentApplication, body: JobSubmit) -> JobOut:
+    # The block ends, and so commits, before the response is sent.
+    with Session(request.app.state.engine) as session, session.begin():
+        job = jobs.submit_job(
+            session,
+            application_id,
+            queue=body.queue,
+            task=body.task,
+            payload=body.payload,
+            timeout_seconds=body.timeout_seconds,
+        )
+        return JobOut.model_validate(job)
+
+
+@router.get("")
+def list_jobs(
+    request: Request,
+    application_id: CurrentApplication,
+    queue: Annotated[str | None, Query(pattern=NAME_PATTERN)] = None,
+    status: JobStatus | None = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> JobPage:
+    """List jobs, newest first, without their payloads."""
+    with Session(request.app.state.engine) as session:
+        # One extra row shows whether there is another page.
+        found = jobs.list_jobs(
+            session, application_id, queue=queue, status=status, before=cursor, limit=limit + 1
+        )
+    items = [JobSummary.model_validate(job) for job in found[:limit]]
+    return JobPage(items=items, next_cursor=items[-1].id if len(found) > limit else None)
+
+
+@router.get("/{job_id}")
+def get_job(request: Request, application_id: CurrentApplication, job_id: UUID) -> JobOut:
+    with Session(request.app.state.engine) as session:
+        return JobOut.model_validate(jobs.get_job(session, application_id, job_id))

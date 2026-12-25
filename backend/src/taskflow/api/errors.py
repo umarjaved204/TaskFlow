@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
+from taskflow.domain.json_values import JsonTooLargeError
 from taskflow.services.errors import ConflictError, NotFoundError
 
 
@@ -40,11 +41,21 @@ def error_response(
     return JSONResponse(body, status_code=status, headers=headers)
 
 
+def invalid_request(details: list[ErrorDetail]) -> JSONResponse:
+    message = "The request is not valid."
+    return error_response(422, message, code="validation_failed", details=details)
+
+
 def install(app: FastAPI) -> None:
     """Unhandled exceptions are not covered here: RequestLogMiddleware answers those."""
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
+        # FastAPI's answer to a body that is not UTF-8, is nested too deeply or has a huge number.
+        if error.status_code == 400 and isinstance(error.__cause__, ValueError | RecursionError):
+            return invalid_request([ErrorDetail(field="body", message="Cannot be read as JSON")])
+        if error.status_code == 413:
+            return error_response(413, error.detail, code="too_large")
         return error_response(error.status_code, error.detail, headers=error.headers)
 
     @app.exception_handler(RequestValidationError)
@@ -54,8 +65,11 @@ def install(app: FastAPI) -> None:
             ErrorDetail(field=".".join(map(str, item["loc"])), message=item["msg"])
             for item in error.errors()
         ]
-        message = "The request is not valid."
-        return error_response(422, message, code="validation_failed", details=details)
+        return invalid_request(details)
+
+    @app.exception_handler(JsonTooLargeError)
+    async def too_large(_: Request, error: JsonTooLargeError) -> JSONResponse:
+        return error_response(413, f"The payload is too large: {error}.", code="too_large")
 
     @app.exception_handler(NotFoundError)
     async def not_found(_: Request, error: NotFoundError) -> JSONResponse:

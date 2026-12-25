@@ -7,8 +7,9 @@ from redis import Redis
 from sqlalchemy import create_engine
 
 from taskflow.api import errors, health
+from taskflow.api.body_limit import BodyLimitMiddleware
 from taskflow.api.request_log import RequestLogMiddleware
-from taskflow.api.v1 import queues
+from taskflow.api.v1 import jobs, queues
 from taskflow.config import Settings
 
 
@@ -37,8 +38,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title="TaskFlow", version="0.1.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.redis = redis
-    app.add_middleware(RequestLogMiddleware)
+    app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(RequestLogMiddleware)  # outermost, so it also logs refused bodies
     errors.install(app)
     app.include_router(health.router)
     app.include_router(queues.router, prefix="/api/v1")
+    app.include_router(jobs.router, prefix="/api/v1")
     return app

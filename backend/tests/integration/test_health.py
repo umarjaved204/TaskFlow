@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from taskflow.api import health
 from taskflow.api.app import create_app
-from taskflow.api.v1 import queues
+from taskflow.api.v1 import jobs, queues
 
 # Nothing listens on port 1.
 NO_POSTGRES = "postgresql+psycopg://u:p@127.0.0.1:1/x"
@@ -38,7 +38,7 @@ def test_losing_postgres_is_unavailable_but_still_alive(monkeypatch: pytest.Monk
     assert alive.status_code == 200
 
 
-@pytest.mark.parametrize("router", [health.router, queues.router])
+@pytest.mark.parametrize("router", [health.router, queues.router, jobs.router])
 def test_routes_are_plain_def(router: APIRouter) -> None:
     """Database calls are synchronous, so an async route would block the event loop."""
     routes = [route for route in router.routes if isinstance(route, APIRoute)]

@@ -1,15 +1,21 @@
 import io
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy.orm import Session
 
+from taskflow.api.app import create_app
 from taskflow.config import Settings
 from taskflow.observability.logs import JsonFormatter
+from taskflow.services.api_keys import create_key
+from taskflow.services.applications import create_application
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -50,3 +56,23 @@ def output() -> Iterator[io.StringIO]:
     yield stream
     root.removeHandler(handler)
     root.setLevel(level)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(create_app()) as client:
+        yield client
+
+
+@pytest.fixture
+def new_app(engine: Engine) -> Callable[[], dict[str, str]]:
+    """A function that creates an application and returns the headers that authenticate it."""
+
+    def create() -> dict[str, str]:
+        name = f"app-{uuid4()}"
+        with Session(engine) as session, session.begin():
+            create_application(session, name, actor="test")
+            key = create_key(session, name, "k", expires_at=None, actor="test")
+        return {"Authorization": f"Bearer {key}"}
+
+    return create

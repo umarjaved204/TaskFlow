@@ -1,0 +1,198 @@
+from collections.abc import Callable
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from httpx2 import Response
+from sqlalchemy import Engine, update
+
+from taskflow.db.models import Job
+from taskflow.domain.json_values import MAX_BYTES, MAX_DEPTH
+from taskflow.domain.states import JobStatus
+
+type Headers = dict[str, str]
+
+URL = "/api/v1/jobs"
+
+
+@pytest.fixture
+def app(client: TestClient, new_app: Callable[[], Headers]) -> Headers:
+    """An application with a queue called "q"."""
+    headers = new_app()
+    client.post(
+        "/api/v1/queues", headers=headers, json={"name": "q", "default_timeout_seconds": 60}
+    )
+    return headers
+
+
+def submit(client: TestClient, app: Headers, **fields: Any) -> Response:
+    return client.post(URL, headers=app, json={"queue": "q", "task": "t", **fields})
+
+
+def submit_raw(client: TestClient, app: Headers, payload: bytes) -> Response:
+    body = b'{"queue": "q", "task": "t", "payload": ' + payload + b"}"
+    return client.post(URL, headers={**app, "Content-Type": "application/json"}, content=body)
+
+
+def count(client: TestClient, app: Headers) -> int:
+    return len(client.get(URL, headers=app).json()["items"])
+
+
+def test_submit_then_get(client: TestClient, app: Headers) -> None:
+    payload = {"to": ["é", 1, 1.5, None, True], "text": "\\u0000 is fine as plain text"}
+    created = submit(client, app, payload=payload)
+    assert created.status_code == 201
+    job = created.json()
+    assert job["payload"] == payload
+    assert (job["queue"], job["task"], job["status"]) == ("q", "t", "pending")
+    assert job["timeout_seconds"] == 60  # from the queue
+    assert client.get(f"{URL}/{job['id']}", headers=app).json() == job
+
+    assert submit(client, app, timeout_seconds=5).json()["timeout_seconds"] == 5
+
+
+def test_an_unknown_queue_is_not_found(client: TestClient, app: Headers) -> None:
+    response = submit(client, app, queue="nope")
+    assert response.status_code == 404
+    assert response.json()["error"]["message"] == "There is no such queue."
+    assert count(client, app) == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{not json",
+        b"NaN",
+        b"[Infinity]",
+        b"-Infinity",
+        b"1e400",
+        rb'"nul \u0000"',
+        rb'{"nul \u0000": 1}',
+        rb'"half a pair \ud800"',
+        b'"bad utf-8 \xff"',
+        b"9" * 5000,
+        b"[" * (MAX_DEPTH + 1) + b"]" * (MAX_DEPTH + 1),
+        b"[" * 100_000 + b"]" * 100_000,
+        b"[" * 500_000,
+    ],
+    ids=lambda payload: payload[:14].decode(errors="replace"),
+)
+def test_payloads_that_cannot_be_stored_are_refused(
+    client: TestClient, app: Headers, payload: bytes
+) -> None:
+    response = submit_raw(client, app, payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+    assert response.json()["error"]["details"]
+    assert count(client, app) == 0
+
+
+def test_the_deepest_allowed_payload_survives_the_round_trip(
+    client: TestClient, app: Headers
+) -> None:
+    created = submit_raw(client, app, b"[" * MAX_DEPTH + b"]" * MAX_DEPTH)
+    assert created.status_code == 201
+    assert client.get(f"{URL}/{created.json()['id']}", headers=app).json() == created.json()
+
+
+def test_size_limits(client: TestClient, app: Headers) -> None:
+    assert submit(client, app, payload="x" * (MAX_BYTES - 2)).status_code == 201
+    over_payload_limit = submit(client, app, payload="x" * (MAX_BYTES - 1))
+    over_body_limit = submit(client, app, payload="x" * 2_000_000)
+    for response in (over_payload_limit, over_body_limit):
+        assert response.status_code == 413
+        assert response.json()["error"]["code"] == "too_large"
+        assert response.headers["X-Request-ID"]
+    assert "payload" in over_payload_limit.json()["error"]["message"]
+    assert "request body" in over_body_limit.json()["error"]["message"]  # stopped while reading
+    assert count(client, app) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"task": ""},
+        {"task": "has space"},
+        {"task": "x" * 201},
+        {"timeout_seconds": 0},
+        {"timeout_seconds": 3601},
+        {"status": "completed"},
+        {"application_id": "someone-else"},
+    ],
+    ids=str,
+)
+def test_invalid_fields_are_refused(
+    client: TestClient, app: Headers, fields: dict[str, Any]
+) -> None:
+    assert submit(client, app, **fields).status_code == 422
+    assert count(client, app) == 0
+
+
+def test_paging_is_not_disturbed_by_new_jobs(client: TestClient, app: Headers) -> None:
+    earlier = [submit(client, app).json()["id"] for _ in range(25)]
+    seen: list[str] = []
+    cursor: dict[str, str] = {}
+    pages = 0
+    while True:
+        page = client.get(URL, headers=app, params={"limit": "10", **cursor}).json()
+        seen += [job["id"] for job in page["items"]]
+        pages += 1
+        if page["next_cursor"] is None:
+            break
+        cursor = {"cursor": page["next_cursor"]}
+        for _ in range(3):
+            submit(client, app)
+    assert seen == earlier[::-1]  # each once, newest first
+    assert pages == 3
+
+
+def test_a_full_last_page_has_no_next_page(client: TestClient, app: Headers) -> None:
+    for _ in range(2):
+        submit(client, app)
+    page = client.get(URL, headers=app, params={"limit": 2}).json()
+    assert len(page["items"]) == 2
+    assert page["next_cursor"] is None
+
+
+def test_filters(engine: Engine, client: TestClient, app: Headers) -> None:
+    client.post("/api/v1/queues", headers=app, json={"name": "other"})
+    done, waiting = submit(client, app).json()["id"], submit(client, app).json()["id"]
+    elsewhere = submit(client, app, queue="other").json()["id"]
+    with engine.begin() as connection:
+        connection.execute(
+            update(Job).where(Job.id == UUID(done)).values(status=JobStatus.COMPLETED)
+        )
+
+    def ids(**params: str) -> list[str]:
+        response = client.get(URL, headers=app, params=params)
+        return [job["id"] for job in response.json()["items"]]
+
+    assert ids() == [elsewhere, waiting, done]
+    assert ids(queue="q") == [waiting, done]
+    assert ids(status="completed") == [done]
+    assert ids(status="pending", queue="q") == [waiting]
+    assert client.get(URL, headers=app, params={"queue": "nope"}).status_code == 404
+    for bad in ({"status": "nope"}, {"limit": "0"}, {"limit": "201"}, {"cursor": "nope"}):
+        assert client.get(URL, headers=app, params=bad).status_code == 422
+
+
+def test_another_applications_job_is_invisible(
+    client: TestClient, app: Headers, new_app: Callable[[], Headers]
+) -> None:
+    job_id = submit(client, app).json()["id"]
+    outsider = new_app()
+    theirs = client.get(f"{URL}/{job_id}", headers=outsider)
+    missing = client.get(f"{URL}/{uuid4()}", headers=outsider)
+    assert theirs.status_code == missing.status_code == 404
+    assert theirs.json() == missing.json()
+    assert count(client, outsider) == 0
+    assert submit(client, outsider).status_code == 404  # nor can it use the queue
+    assert client.get(URL, headers=outsider, params={"queue": "q"}).status_code == 404
+    assert client.get(URL, headers=outsider, params={"cursor": job_id}).json()["items"] == []
+
+
+def test_lists_leave_payloads_out(client: TestClient, app: Headers) -> None:
+    submit(client, app, payload="big")
+    [job] = client.get(URL, headers=app).json()["items"]
+    assert "payload" not in job
