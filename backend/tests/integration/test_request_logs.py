@@ -6,7 +6,6 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,26 +16,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from taskflow.api.app import create_app
-from taskflow.observability.logs import JsonFormatter
 
 KEY = "tf_abcd1234_do-not-log-this-secret"
 HEADERS = {"Authorization": f"Bearer {KEY}"}
-
-
-@pytest.fixture
-def output() -> Iterator[io.StringIO]:
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(JsonFormatter())
-    # The test client logs its own request URLs in this process.
-    handler.addFilter(lambda record: not record.name.startswith("httpx2"))
-    root = logging.getLogger()
-    level = root.level
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    yield stream
-    root.removeHandler(handler)
-    root.setLevel(level)
 
 
 def lines_for(output: str, request_id: str) -> list[dict[str, Any]]:
