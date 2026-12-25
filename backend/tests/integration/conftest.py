@@ -2,17 +2,20 @@ import io
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from redis import Redis
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.orm import Session
 
 from taskflow.api.app import create_app
 from taskflow.config import Settings
+from taskflow.connections import connect_redis
 from taskflow.observability.logs import JsonFormatter
 from taskflow.services.api_keys import create_key
 from taskflow.services.applications import create_application
@@ -33,6 +36,25 @@ def database_url() -> Iterator[str]:
         patch.setenv("TASKFLOW_DATABASE_URL", url)
         command.upgrade(Config(Path(__file__).parents[2] / "alembic.ini"), "head")
         yield url
+
+
+@pytest.fixture(scope="session", autouse=True)
+def redis_url() -> Iterator[None]:
+    """Point every integration test at Redis database 1, emptied first. TaskFlow itself uses 0."""
+    url = urlsplit(Settings().redis_url.get_secret_value())._replace(path="/1").geturl()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TASKFLOW_REDIS_URL", url)
+        redis = connect_redis(Settings())
+        redis.flushdb()
+        redis.close()
+        yield
+
+
+@pytest.fixture
+def redis() -> Iterator[Redis]:
+    redis = connect_redis(Settings())
+    yield redis
+    redis.close()
 
 
 @pytest.fixture
