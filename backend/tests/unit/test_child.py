@@ -11,8 +11,9 @@ from uuid import uuid4
 import pytest
 
 from taskflow.engine.claim import Claim
+from taskflow.engine.finish import Outcome
 from taskflow.worker import child as child_module
-from taskflow.worker.child import Child, Outcome
+from taskflow.worker.child import Child
 
 HANDLERS = Path(__file__).parents[1] / "handlers"
 
@@ -38,7 +39,7 @@ def pid(child: Child) -> int:
 @pytest.fixture
 def child(monkeypatch: pytest.MonkeyPatch) -> Iterator[Child]:
     monkeypatch.syspath_prepend(HANDLERS)
-    child = Child(["sample_handlers"])
+    child = Child(["sample_handlers"], uuid4())
     get_ready(child)
     yield child
     child.kill()
@@ -135,7 +136,7 @@ if sys.platform != "win32":  # which cannot freeze a process with a signal
 
 
 def test_a_module_that_cannot_be_imported_is_reported(caplog: pytest.LogCaptureFixture) -> None:
-    child = Child(["no_such_module"])
+    child = Child(["no_such_module"], uuid4())
     deadline = time.monotonic() + 30
     while "ended before it was ready" not in caplog.text:
         assert not child.wait_until_ready()
@@ -155,7 +156,7 @@ from taskflow.worker.child import Child
 
 if __name__ == "__main__":
     sys.path.append(sys.argv[2])
-    child = Child(["sample_handlers"])
+    child = Child(["sample_handlers"], uuid4())
     while not child.wait_until_ready():
         pass
     child.run(Claim(uuid4(), 1, "busy", sys.argv[1], 60))

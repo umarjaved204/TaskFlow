@@ -2,16 +2,19 @@ import json
 import logging
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from importlib import import_module
 from multiprocessing.connection import Connection, wait
 from multiprocessing.context import SpawnProcess
 from threading import Event, Thread, Timer
 from typing import Any
+from uuid import UUID
 
 from taskflow.engine.claim import Claim
+from taskflow.engine.finish import Outcome
+from taskflow.observability.logs import configure_logging
 from taskflow.worker.tasks import handlers
 
 logger = logging.getLogger(__name__)
@@ -27,21 +30,13 @@ _READY = "ready"
 _STARTED = "started"
 
 
-@dataclass(frozen=True)
-class Outcome:
-    """How an attempt ended. It succeeded if error_type is None."""
-
-    result: Any = None
-    error_type: str | None = None
-    error_message: str | None = None
-
-
 class Child:
     """A process that runs one handler at a time. It is reused until it has to be killed."""
 
-    def __init__(self, modules: Sequence[str]) -> None:
+    def __init__(self, modules: Sequence[str], worker_id: UUID) -> None:
         """The modules are imported in the process, to register their handlers."""
         self._modules = modules
+        self._worker_id = worker_id
         self._process: SpawnProcess | None = None
         self._pipe: Any  # a Connection, but Windows has a class of its own
         self._ready = False
@@ -96,7 +91,9 @@ class Child:
     def _start(self) -> None:
         self._pipe, theirs = _spawn.Pipe()
         # Daemon, so that a normal exit of the worker ends it too.
-        self._process = _spawn.Process(target=_main, args=(theirs, self._modules), daemon=True)
+        self._process = _spawn.Process(
+            target=_main, args=(theirs, self._modules, self._worker_id), daemon=True
+        )
         self._process.start()
         theirs.close()  # or the pipe would stay open after the child has died
 
@@ -124,10 +121,17 @@ class Child:
                 raise EOFError
 
 
-def _main(pipe: Connection, modules: Sequence[str]) -> None:
+def _main(pipe: Connection, modules: Sequence[str], worker_id: UUID) -> None:
+    # Not log_context: threads that a handler starts would log without it.
+    fields: dict[str, object] = {"worker_id": worker_id}
+    configure_logging(fields)
     Thread(target=_exit_with_parent, daemon=True).start()
-    for module in modules:
-        import_module(module)
+    try:
+        for module in modules:
+            import_module(module)
+    except Exception:
+        logger.exception("Could not import the handlers")
+        sys.exit(1)
     pipe.send(_READY)
     while True:
         try:
@@ -140,12 +144,15 @@ def _main(pipe: Connection, modules: Sequence[str]) -> None:
                 Outcome(error_type="unknown_task", error_message=f"No handler for task {task!r}.")
             )
             continue
+        fields.update(job_id=job_id, attempt=attempt)
         pipe.send(_STARTED)
         try:
             # Only plain JSON values go back: the parent has not imported the handlers' classes.
             outcome = Outcome(result=json.loads(json.dumps(handler(payload, job_id, attempt))))
         except (Exception, SystemExit) as error:
+            logger.exception("The handler failed")  # the only place its traceback goes
             outcome = Outcome(error_type=type(error).__name__, error_message=str(error))
+        del fields["job_id"], fields["attempt"]
         pipe.send(outcome)
 
 

@@ -23,8 +23,14 @@ def log_context(**fields: object) -> Iterator[None]:
 class JsonFormatter(logging.Formatter):
     """One JSON object per line. Pass extra={"fields": {...}} to add fields to a single line."""
 
+    def __init__(self, fields: Mapping[str, object] = MappingProxyType({})) -> None:
+        """The given fields go on every line, from any thread. The mapping may change later."""
+        super().__init__()
+        self._fields = fields
+
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, object] = {
+            **self._fields,
             **_context.get(),
             **getattr(record, "fields", {}),
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
@@ -37,7 +43,7 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
-def configure_logging() -> None:
+def configure_logging(fields: Mapping[str, object] = MappingProxyType({})) -> None:
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
+    handler.setFormatter(JsonFormatter(fields))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)

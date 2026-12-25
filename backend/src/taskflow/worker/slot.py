@@ -10,7 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from taskflow.broker import ready
 from taskflow.engine.claim import Claim, claim
-from taskflow.worker.child import Child, Outcome
+from taskflow.engine.finish import Outcome, finish
+from taskflow.observability.logs import log_context
+from taskflow.worker.child import Child
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +30,23 @@ class Slot:
         self._last_queue: UUID | None = None
 
     def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome] | None:
-        """Wait briefly for a job and run it. Returns None if there was nothing to run."""
+        """Wait briefly for a job, run it and record how it ended. None if there was no job."""
         # Before asking for work, so that slow imports never use up a lease.
         if not self._child.wait_until_ready():
             return None
         job = self.next_job(queue_ids)
-        return None if job is None else (job, self._child.run(job))
+        if job is None:
+            return None
+        with log_context(job_id=job.job_id, attempt=job.attempt):
+            logger.info("Job started", extra={"fields": {"task": job.task}})
+            outcome = self._child.run(job)
+            if finish(self._engine, job, outcome):
+                status = "completed" if outcome.error_type is None else "failed"
+                fields = {"status": status, "error_type": outcome.error_type}
+                logger.info("Job finished", extra={"fields": fields})
+            else:
+                logger.warning("The job is no longer this attempt's; its outcome was dropped")
+        return job, outcome
 
     def next_job(self, queue_ids: Iterable[UUID]) -> Claim | None:
         """Wait briefly for a job from any of these queues (at least one) and claim it."""

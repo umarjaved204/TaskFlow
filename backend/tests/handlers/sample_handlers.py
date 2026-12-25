@@ -1,13 +1,17 @@
 """Handlers that the tests run in real child processes."""
 
+import logging
 import os
 import sys
 import time
 from pathlib import Path
+from threading import Thread
 from typing import Any
 from uuid import UUID
 
 from taskflow.worker.tasks import task
+
+logger = logging.getLogger(__name__)
 
 
 @task("echo")
@@ -36,8 +40,27 @@ def die(payload: Any, job_id: UUID, attempt: int) -> None:
 
 
 @task("fail")
-def fail(payload: Any, job_id: UUID, attempt: int) -> None:
-    raise ValueError("no such address")
+def fail(payload: str | None, job_id: UUID, attempt: int) -> None:
+    raise ValueError(payload or "no such address")
+
+
+@task("fail_oddly")
+def fail_oddly(payload: Any, job_id: UUID, attempt: int) -> None:
+    """Postgres can store neither character in this message."""
+    raise ValueError("nul \0 and half a pair \ud800")
+
+
+@task("fail_hugely")
+def fail_hugely(payload: Any, job_id: UUID, attempt: int) -> None:
+    raise ValueError("x" * 5_000_000)
+
+
+@task("log")
+def log(payload: Any, job_id: UUID, attempt: int) -> None:
+    logger.info("from the handler")
+    thread = Thread(target=logger.info, args=("from a thread",))
+    thread.start()
+    thread.join()
 
 
 @task("exit")
