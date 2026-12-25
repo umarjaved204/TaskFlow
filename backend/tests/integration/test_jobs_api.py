@@ -35,6 +35,13 @@ def submit_raw(client: TestClient, app: Headers, payload: bytes) -> Response:
     return client.post(URL, headers={**app, "Content-Type": "application/json"}, content=body)
 
 
+def get(client: TestClient, app: Headers, job: dict[str, Any]) -> dict[str, Any]:
+    """Look the job up. It may have been dispatched meanwhile, so the status is not compared."""
+    found: dict[str, Any] = client.get(f"{URL}/{job['id']}", headers=app).json()
+    assert found["status"] in ("pending", "queued")
+    return {**found, "status": job["status"]}
+
+
 def count(client: TestClient, app: Headers) -> int:
     return len(client.get(URL, headers=app).json()["items"])
 
@@ -47,7 +54,7 @@ def test_submit_then_get(client: TestClient, app: Headers) -> None:
     assert job["payload"] == payload
     assert (job["queue"], job["task"], job["status"]) == ("q", "t", "pending")
     assert job["timeout_seconds"] == 60  # from the queue
-    assert client.get(f"{URL}/{job['id']}", headers=app).json() == job
+    assert get(client, app, job) == job
 
     assert submit(client, app, timeout_seconds=5).json()["timeout_seconds"] == 5
 
@@ -93,7 +100,7 @@ def test_the_deepest_allowed_payload_survives_the_round_trip(
 ) -> None:
     created = submit_raw(client, app, b"[" * MAX_DEPTH + b"]" * MAX_DEPTH)
     assert created.status_code == 201
-    assert client.get(f"{URL}/{created.json()['id']}", headers=app).json() == created.json()
+    assert get(client, app, created.json()) == created.json()
 
 
 def test_size_limits(client: TestClient, app: Headers) -> None:
@@ -157,21 +164,24 @@ def test_a_full_last_page_has_no_next_page(client: TestClient, app: Headers) -> 
 
 def test_filters(engine: Engine, client: TestClient, app: Headers) -> None:
     client.post("/api/v1/queues", headers=app, json={"name": "other"})
-    done, waiting = submit(client, app).json()["id"], submit(client, app).json()["id"]
+    done, failed = submit(client, app).json()["id"], submit(client, app).json()["id"]
     elsewhere = submit(client, app, queue="other").json()["id"]
     with engine.begin() as connection:
-        connection.execute(
-            update(Job).where(Job.id == UUID(done)).values(status=JobStatus.COMPLETED)
-        )
+        for job_id, status in (
+            (done, JobStatus.COMPLETED),
+            (failed, JobStatus.FAILED),
+            (elsewhere, JobStatus.FAILED),
+        ):
+            connection.execute(update(Job).where(Job.id == UUID(job_id)).values(status=status))
 
     def ids(**params: str) -> list[str]:
         response = client.get(URL, headers=app, params=params)
         return [job["id"] for job in response.json()["items"]]
 
-    assert ids() == [elsewhere, waiting, done]
-    assert ids(queue="q") == [waiting, done]
+    assert ids() == [elsewhere, failed, done]
+    assert ids(queue="q") == [failed, done]
     assert ids(status="completed") == [done]
-    assert ids(status="pending", queue="q") == [waiting]
+    assert ids(status="failed", queue="q") == [failed]
     assert client.get(URL, headers=app, params={"queue": "nope"}).status_code == 404
     for bad in ({"status": "nope"}, {"limit": "0"}, {"limit": "201"}, {"cursor": "nope"}):
         assert client.get(URL, headers=app, params=bad).status_code == 422

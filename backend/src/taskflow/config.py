@@ -12,5 +12,5 @@ class Settings(BaseSettings):
     redis_url: SecretStr
     api_host: str = "127.0.0.1"
     api_port: int = 8000
-    # Also the size of the database pool, so a request thread never waits for a connection.
+    # The database pool has a connection for each, so a request thread never waits for one.
     api_threads: int = Field(default=20, ge=1)

@@ -1,43 +1,42 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from threading import Thread
 
 from anyio import to_thread
 from fastapi import FastAPI
-from redis import Redis
-from sqlalchemy import create_engine
 
 from taskflow.api import errors, health
 from taskflow.api.body_limit import BodyLimitMiddleware
 from taskflow.api.request_log import RequestLogMiddleware
 from taskflow.api.v1 import jobs, queues
 from taskflow.config import Settings
+from taskflow.connections import connect_postgres, connect_redis
+from taskflow.engine.dispatch import Dispatcher
 
 
 def create_app() -> FastAPI:
     settings = Settings()
-    engine = create_engine(
-        settings.database_url.get_secret_value(),
-        pool_size=settings.api_threads,
-        max_overflow=0,
-        pool_pre_ping=True,
-        connect_args={"connect_timeout": 3},
-        hide_parameters=True,  # database errors are logged, and parameters include payloads
-    )
-    redis = Redis.from_url(
-        settings.redis_url.get_secret_value(), socket_connect_timeout=1, socket_timeout=1
-    )
+    engine = connect_postgres(settings, pool_size=settings.api_threads + 1)  # 1 for the dispatcher
+    redis = connect_redis(settings)
+    dispatcher = Dispatcher(engine, redis)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Routes are plain `def`, so FastAPI runs them in this thread pool.
         to_thread.current_default_thread_limiter().total_tokens = settings.api_threads
+        # Its own thread, so requests never wait for Redis. Daemon, so it can't block the exit.
+        thread = Thread(target=dispatcher.run, name="dispatcher", daemon=True)
+        thread.start()
         yield
+        dispatcher.stop()
+        await to_thread.run_sync(thread.join, 5)
         redis.close()
         engine.dispose()
 
     app = FastAPI(title="TaskFlow", version="0.1.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.redis = redis
+    app.state.dispatcher = dispatcher
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(RequestLogMiddleware)  # outermost, so it also logs refused bodies
     errors.install(app)

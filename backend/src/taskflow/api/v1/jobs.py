@@ -65,17 +65,19 @@ class JobPage(BaseModel):
 
 @router.post("", status_code=201, responses={413: {"model": ErrorBody}})
 def submit_job(request: Request, application_id: CurrentApplication, body: JobSubmit) -> JobOut:
-    # The block ends, and so commits, before the response is sent.
     with Session(request.app.state.engine) as session, session.begin():
-        job = jobs.submit_job(
-            session,
-            application_id,
-            queue=body.queue,
-            task=body.task,
-            payload=body.payload,
-            timeout_seconds=body.timeout_seconds,
+        job = JobOut.model_validate(
+            jobs.submit_job(
+                session,
+                application_id,
+                queue=body.queue,
+                task=body.task,
+                payload=body.payload,
+                timeout_seconds=body.timeout_seconds,
+            )
         )
-        return JobOut.model_validate(job)
+    request.app.state.dispatcher.wake()  # after the commit, or it would not see the job
+    return job
 
 
 @router.get("")

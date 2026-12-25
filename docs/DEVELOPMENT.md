@@ -23,7 +23,7 @@ CI runs the same commands.
 | `frontend/` | `npm test` | Component tests |
 | `frontend/` | `npm run build` | Check types and build |
 
-Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`.
+Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
 
 ## Configuration
 
@@ -35,7 +35,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_DATABASE_URL` | Backend | Required |
 | `TASKFLOW_REDIS_URL` | Backend | Required |
 | `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
-| `TASKFLOW_API_THREADS` | API | Request threads and database connections per process; default 20 |
+| `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
 
@@ -73,6 +73,15 @@ A test runs every migration up, down and up again, and fails if the models and m
 The allowed changes are listed once, in `taskflow/domain/states.py`. Every status change starts from `transition(...)` in `taskflow/engine/transitions.py`, which only updates jobs in an allowed state. If it changes no row, another process got there first.
 
 A new state also needs a migration, because Postgres checks the list too.
+
+## Dispatch
+
+A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, scored by `ready_at`. `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, in one transaction: lock `pending` rows, push their IDs, mark them `queued`, commit.
+
+- Keep the push before the mark. A crash in between only means the job is pushed again. The other way round, it could be `queued` without ever reaching Redis.
+- The API dispatches from its own thread after each submission, so a request never waits for Redis.
+- The scheduler sweeps every second for anything missed. Compose does not start it yet; run `uv run python -m taskflow.scheduler` from `backend/`. Running several is safe.
+- During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
 
 ## Errors
 
