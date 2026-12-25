@@ -1,0 +1,157 @@
+import json
+import logging
+import multiprocessing
+import os
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from importlib import import_module
+from multiprocessing.connection import Connection, wait
+from multiprocessing.context import SpawnProcess
+from threading import Event, Thread, Timer
+from typing import Any
+
+from taskflow.engine.claim import Claim
+from taskflow.worker.tasks import handlers
+
+logger = logging.getLogger(__name__)
+
+# The parent has threads and open connections, which a forked child would share.
+_spawn = multiprocessing.get_context("spawn")
+
+READY_SECONDS = 2.0
+START_SECONDS = 10.0
+PAUSE_SECONDS = 1.0
+
+_READY = "ready"
+_STARTED = "started"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """How an attempt ended. It succeeded if error_type is None."""
+
+    result: Any = None
+    error_type: str | None = None
+    error_message: str | None = None
+
+
+class Child:
+    """A process that runs one handler at a time. It is reused until it has to be killed."""
+
+    def __init__(self, modules: Sequence[str]) -> None:
+        """The modules are imported in the process, to register their handlers."""
+        self._modules = modules
+        self._process: SpawnProcess | None = None
+        self._pipe: Any  # a Connection, but Windows has a class of its own
+        self._ready = False
+
+    def wait_until_ready(self) -> bool:
+        """Start the process if there is none, and wait briefly for it to import its modules."""
+        if self._process is not None and not self._process.is_alive():
+            self.kill()
+        if self._process is None:
+            self._start()
+        if not self._ready:
+            try:
+                if self._pipe.poll(READY_SECONDS):
+                    self._ready = self._pipe.recv() == _READY
+            except (EOFError, OSError):
+                logger.error("The handler process ended before it was ready")
+                self.kill()
+                time.sleep(PAUSE_SECONDS)
+        return self._ready
+
+    def run(self, claim: Claim) -> Outcome:
+        """Run the job. Only call this once wait_until_ready() has returned True."""
+        job = (claim.task, claim.payload, claim.job_id, claim.attempt)
+        try:
+            self._guard(lambda: self._pipe.send(job))
+            if not self._pipe.poll(START_SECONDS):
+                return self._give_up(
+                    "start_timeout", f"The handler did not start within {START_SECONDS:g} s."
+                )
+            message = self._guard(self._pipe.recv)
+            if message == _STARTED:
+                if not self._pipe.poll(claim.timeout_seconds):
+                    return self._give_up(
+                        "timeout", f"The handler ran for more than {claim.timeout_seconds} s."
+                    )
+                message = self._guard(self._pipe.recv)
+        except (EOFError, OSError):
+            return self._give_up("process_died", "The process running the handler ended.")
+        assert isinstance(message, Outcome)  # noqa: S101
+        return message
+
+    def kill(self) -> None:
+        """End the process, whatever it is doing. The next wait_until_ready() starts a new one."""
+        if self._process is not None:
+            self._process.kill()
+            self._process.join()
+            self._process.close()
+            self._pipe.close()
+        self._process = None
+        self._ready = False
+
+    def _start(self) -> None:
+        self._pipe, theirs = _spawn.Pipe()
+        # Daemon, so that a normal exit of the worker ends it too.
+        self._process = _spawn.Process(target=_main, args=(theirs, self._modules), daemon=True)
+        self._process.start()
+        theirs.close()  # or the pipe would stay open after the child has died
+
+    def _give_up(self, error_type: str, message: str) -> Outcome:
+        self.kill()
+        return Outcome(error_type=error_type, error_message=message)
+
+    def _guard[T](self, transfer: Callable[[], T]) -> T:
+        """Sending or receiving blocks if the process freezes halfway. Killing it ends that."""
+        assert self._process is not None  # noqa: S101
+        process, expired = self._process, Event()
+
+        def expire() -> None:
+            expired.set()
+            process.kill()
+
+        timer = Timer(START_SECONDS, expire)
+        timer.start()
+        try:
+            return transfer()
+        finally:
+            timer.cancel()
+            timer.join()
+            if expired.is_set():
+                raise EOFError
+
+
+def _main(pipe: Connection, modules: Sequence[str]) -> None:
+    Thread(target=_exit_with_parent, daemon=True).start()
+    for module in modules:
+        import_module(module)
+    pipe.send(_READY)
+    while True:
+        try:
+            task, payload, job_id, attempt = pipe.recv()
+        except EOFError:
+            return
+        handler = handlers.get(task)
+        if handler is None:
+            pipe.send(
+                Outcome(error_type="unknown_task", error_message=f"No handler for task {task!r}.")
+            )
+            continue
+        pipe.send(_STARTED)
+        try:
+            # Only plain JSON values go back: the parent has not imported the handlers' classes.
+            outcome = Outcome(result=json.loads(json.dumps(handler(payload, job_id, attempt))))
+        except (Exception, SystemExit) as error:
+            outcome = Outcome(error_type=type(error).__name__, error_message=str(error))
+        pipe.send(outcome)
+
+
+def _exit_with_parent() -> None:
+    """If the worker is killed, stop at once, even in the middle of a handler."""
+    parent = multiprocessing.parent_process()
+    assert parent is not None  # noqa: S101
+    wait([parent.sentinel])
+    os._exit(1)

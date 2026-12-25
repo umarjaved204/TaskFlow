@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from taskflow.broker import ready
 from taskflow.engine.claim import Claim, claim
+from taskflow.worker.child import Child, Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +20,20 @@ PAUSE_SECONDS = 1.0
 class Slot:
     """Runs one job at a time."""
 
-    def __init__(self, engine: Engine, redis: Redis, worker_id: UUID) -> None:
+    def __init__(self, engine: Engine, redis: Redis, worker_id: UUID, child: Child) -> None:
         self._engine = engine
         self._redis = redis
         self._worker_id = worker_id
+        self._child = child
         self._last_queue: UUID | None = None
+
+    def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome] | None:
+        """Wait briefly for a job and run it. Returns None if there was nothing to run."""
+        # Before asking for work, so that slow imports never use up a lease.
+        if not self._child.wait_until_ready():
+            return None
+        job = self.next_job(queue_ids)
+        return None if job is None else (job, self._child.run(job))
 
     def next_job(self, queue_ids: Iterable[UUID]) -> Claim | None:
         """Wait briefly for a job from any of these queues (at least one) and claim it."""

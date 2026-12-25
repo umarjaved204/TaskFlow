@@ -95,6 +95,27 @@ A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the
 
 There is no worker process yet, and nothing acts on an expired lease until Stage 3.
 
+## Handlers
+
+A handler is a function registered under the task name that jobs are submitted with. It returns a JSON value.
+
+```python
+from taskflow.worker.tasks import task
+
+@task("send_email")
+def send_email(payload, job_id, attempt):
+    return {"sent_to": payload["to"]}
+```
+
+Each slot has one child process (`taskflow/worker/child.py`) that imports the handler modules once and then runs one job after another.
+
+- The slot asks for work only once its child is ready, so slow imports never use up a lease.
+- The job's timeout counts from when the handler starts. After that the child is killed and replaced, because Python cannot stop a running function.
+- An error in a handler, or a task nobody registered, leaves the child usable.
+- `error_type` is the exception's class name, or one of `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
+- If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
+- Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
+
 ## Errors
 
 Every API error has the same shape. `code` is for programs, `message` is for people, and `details` appears only for invalid requests.
