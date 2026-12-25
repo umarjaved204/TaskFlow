@@ -17,11 +17,11 @@ def connect_postgres(settings: Settings, *, pool_size: int) -> Engine:
     )
 
 
-def connect_redis(settings: Settings) -> Redis:
+def connect_redis(settings: Settings, *, socket_timeout: float = 1) -> Redis:
     return Redis.from_url(
         settings.redis_url.get_secret_value(),
         socket_connect_timeout=1,
-        socket_timeout=1,
+        socket_timeout=socket_timeout,
         # The default is 10 retries. Dispatch would hold its row locks through all of them.
         retry=Retry(NoBackoff(), 0),
     )

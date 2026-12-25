@@ -83,6 +83,18 @@ A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:rea
 - The scheduler sweeps every second for anything missed. Compose does not start it yet; run `uv run python -m taskflow.scheduler` from `backend/`. Running several is safe.
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
 
+## Claiming
+
+A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
+
+- The same ID can turn up twice. The second claim finds the job already `running` and changes nothing.
+- A claim waits for the job's row lock. Never add `SKIP LOCKED`: during dispatch the ID may already have been popped while the row is still locked, and skipping it would lose the job's only ID.
+- If Postgres fails during a claim, the ID goes back with its original score and the slot pauses for a second.
+- Redis serves the first non-empty queue it is given, so each slot starts its list just after the queue it served last.
+- The Redis client used for popping needs a socket timeout longer than `POP_SECONDS`.
+
+There is no worker process yet, and nothing acts on an expired lease until Stage 3.
+
 ## Errors
 
 Every API error has the same shape. `code` is for programs, `message` is for people, and `details` appears only for invalid requests.

@@ -1,0 +1,143 @@
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from threading import Lock, Thread
+from uuid import UUID
+
+import pytest
+from redis import Redis
+from sqlalchemy import Engine, create_engine, func, select
+
+from taskflow.broker import ready
+from taskflow.broker.ready import Popped
+from taskflow.config import Settings
+from taskflow.connections import connect_redis
+from taskflow.db.models import Job, JobAttempt
+from taskflow.engine.dispatch import dispatch_batch
+from taskflow.worker import slot as slot_module
+from taskflow.worker.slot import Slot
+
+type AddJobs = Callable[..., set[str]]
+
+
+@pytest.fixture
+def redis() -> Iterator[Redis]:
+    """Like a worker's client: it waits for longer than a pop does."""
+    redis = connect_redis(Settings(), socket_timeout=ready.POP_SECONDS + 5)
+    yield redis
+    redis.close()
+
+
+def dispatch_all(engine: Engine, redis: Redis) -> None:
+    while dispatch_batch(engine, redis):
+        pass
+
+
+def test_eight_slots_run_each_job_once_although_every_id_comes_back(
+    engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = add_jobs(engine, queue_id, 500)
+    dispatch_all(engine, redis)
+    pops: Counter[str] = Counter()
+    lock = Lock()
+    pop = ready.pop
+
+    def pop_and_add_back_once(redis: Redis, queue_ids: list[UUID]) -> Popped | None:
+        popped = pop(redis, queue_ids)
+        if popped is not None:
+            with lock:
+                pops[str(popped.job_id)] += 1
+                first = pops[str(popped.job_id)] == 1
+            if first:
+                ready.put_back(redis, popped)
+        return popped
+
+    monkeypatch.setattr(ready, "pop", pop_and_add_back_once)
+    claimed: list[str] = []
+
+    def run() -> None:
+        slot = Slot(engine, redis, worker_id)
+        while pops.total() < 1000:
+            job = slot.next_job([queue_id])
+            if job is not None:
+                claimed.append(str(job.job_id))
+
+    threads = [Thread(target=run, daemon=True) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(40)
+        assert not thread.is_alive()
+    assert pops == dict.fromkeys(ids, 2)  # every job really was offered twice
+    assert Counter(claimed) == dict.fromkeys(ids, 1)
+    with engine.connect() as connection:
+        recorded = connection.scalar(
+            select(func.count())
+            .select_from(JobAttempt)
+            .join(Job, Job.id == JobAttempt.job_id)
+            .where(Job.queue_id == queue_id)
+        )
+    assert recorded == 500
+
+
+def test_a_busy_queue_cannot_starve_the_others(
+    engine: Engine,
+    redis: Redis,
+    worker_id: UUID,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+) -> None:
+    queues = sorted(new_queue() for _ in range(3))
+    for busy in queues:  # wherever it comes in the order
+        owner = {job: queue for queue in queues for job in add_jobs(engine, queue, 1)}
+        owner |= dict.fromkeys(add_jobs(engine, busy, 10), busy)
+        dispatch_all(engine, redis)
+        slot = Slot(engine, redis, worker_id)
+        claims = [slot.next_job(queues) for _ in range(len(owner))]
+        served = [owner[str(job.job_id)] for job in claims if job is not None]
+        assert len(served) == len(owner)
+        assert set(served[:3]) == set(queues)  # one turn each, then only the busy one is left
+
+
+def test_rotation_survives_queues_coming_and_going(
+    engine: Engine,
+    redis: Redis,
+    worker_id: UUID,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+) -> None:
+    first, second, third = sorted(new_queue() for _ in range(3))
+    [job_1], [job_2], [job_3] = (add_jobs(engine, queue) for queue in (first, second, third))
+    dispatch_all(engine, redis)
+    slot = Slot(engine, redis, worker_id)
+    # The queue it served last is gone from the second list, and a new one is there.
+    served = [slot.next_job(queues) for queues in ([second], [first, third], [first, third])]
+    assert [str(job.job_id) for job in served if job is not None] == [job_2, job_3, job_1]
+
+
+def test_a_database_error_puts_the_id_back_in_its_place(
+    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    add_jobs(engine, queue_id, 1)
+    add_jobs(engine, queue_id, 1)
+    dispatch_all(engine, redis)
+    before = redis.zrange(ready.key(queue_id), 0, -1, withscores=True)
+    # Nothing listens on port 1.
+    broken = create_engine("postgresql+psycopg://u:p@127.0.0.1:1/x")
+    started = time.monotonic()
+    assert Slot(broken, redis, worker_id).next_job([queue_id]) is None
+    assert time.monotonic() - started >= slot_module.PAUSE_SECONDS
+    assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before
+
+    assert Slot(engine, redis, worker_id).next_job([queue_id]) is not None
+
+
+def test_an_empty_queue_gives_nothing(
+    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID
+) -> None:
+    assert Slot(engine, redis, worker_id).next_job([queue_id]) is None
