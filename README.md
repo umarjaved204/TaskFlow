@@ -1,8 +1,14 @@
 # TaskFlow
 
-A distributed background job processing platform: applications submit jobs over a REST API, and independent workers run them with retries, leases and crash recovery.
+A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 1 of 6 (foundation).** The API serves health checks only. There is no job processing yet.
+**Status: Stage 2 of 6 (core engine). Not safe for real work yet.** Jobs run and their results are stored, but nothing recovers from failures:
+
+- A job stays `running` forever if its worker crashes, and can stay `queued` forever if Redis restarts.
+- A failed job is not retried.
+- Submitting the same job twice runs it twice.
+
+Retries and crash recovery come in Stage 3.
 
 | Part | Technology |
 |---|---|
@@ -18,6 +24,51 @@ You need Docker with Compose, and Node 24 for the dashboard.
 1. Copy `.env.example` to `.env` and set both passwords, using only letters and digits.
 2. Start the backend: `docker compose up --build --detach --wait`
 3. Check it: open <http://127.0.0.1:8000/readyz>. API docs are at <http://127.0.0.1:8000/docs>.
-4. Start the dashboard: `cd frontend`, `npm ci`, then `npm run dev`.
+4. Start the dashboard: `cd frontend`, `npm ci`, then `npm run dev`. It only shows the API's status so far.
+
+## Run a job
+
+These commands are for a POSIX shell; on Windows, use Git Bash. Compose starts one worker with the tasks in [example_tasks.py](backend/examples/example_tasks.py).
+
+1. Create an application and an API key. The key is shown once.
+
+   ```sh
+   docker compose exec api python -m taskflow.admin create-app shop
+   docker compose exec api python -m taskflow.admin create-key shop laptop
+   KEY=paste-the-key-here
+   ```
+
+2. Create a queue, then submit a job to it:
+
+   ```sh
+   curl http://127.0.0.1:8000/api/v1/queues -H "Authorization: Bearer $KEY" \
+     --json '{"name": "emails"}'
+   curl http://127.0.0.1:8000/api/v1/jobs -H "Authorization: Bearer $KEY" \
+     --json '{"queue": "emails", "task": "hello", "payload": {"name": "Ada"}}'
+   ```
+
+3. Read the result, using the `id` from the last response. The first job on a new queue can take a few seconds.
+
+   ```sh
+   curl http://127.0.0.1:8000/api/v1/jobs/JOB_ID -H "Authorization: Bearer $KEY"
+   ```
+
+To run more workers: `docker compose up --detach --scale worker=3`. To write your own tasks, see [Handlers](docs/DEVELOPMENT.md#handlers).
+
+## API
+
+Send the key as `Authorization: Bearer <key>`. An application sees only its own queues and jobs. Full schemas are at `/docs`.
+
+| Request | What it does |
+|---|---|
+| `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300) |
+| `GET /api/v1/queues` | List queues |
+| `GET /api/v1/queues/{name}` | Get one queue |
+| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB) and `timeout_seconds` (1 to 3600) |
+| `GET /api/v1/jobs` | List jobs, newest first. Filter with `queue` and `status`; page with `limit` and `cursor` |
+| `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
+| `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job |
+
+A job is `pending`, `queued`, `running`, `completed` or `failed`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.

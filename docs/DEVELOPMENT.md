@@ -17,13 +17,16 @@ CI runs the same commands.
 | `backend/` | `uv run ruff format --check .` | Check formatting |
 | `backend/` | `uv run mypy` | Check types |
 | `backend/` | `uv run pytest tests/unit` | Unit tests, no services needed |
-| `backend/` | `uv run pytest` | All tests; needs `docker compose up --detach --wait` first |
+| `backend/` | `uv run pytest` | Unit and integration tests; needs `docker compose up --build --detach --wait` first |
+| `backend/` | `uv run pytest tests/e2e` | End-to-end tests of that running stack |
 | `frontend/` | `npm ci` | Install dependencies |
 | `frontend/` | `npm run lint` | Lint |
 | `frontend/` | `npm test` | Component tests |
 | `frontend/` | `npm run build` | Check types and build |
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
+
+End-to-end tests use the stack's real database, and stop and scale its workers, leaving one running. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
 
 ## Configuration
 
@@ -85,7 +88,7 @@ A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:rea
 
 - Keep the push before the mark. A crash in between only means the job is pushed again. The other way round, it could be `queued` without ever reaching Redis.
 - The API dispatches from its own thread after each submission, so a request never waits for Redis.
-- The scheduler sweeps every second for anything missed. Compose does not start it yet; run `uv run python -m taskflow.scheduler` from `backend/`. Running several is safe.
+- The scheduler sweeps every second for anything missed. Compose starts one; running several is safe.
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
 
 ## Claiming
@@ -103,7 +106,9 @@ Nothing acts on an expired lease until Stage 3.
 
 ## Workers
 
-Start one from `backend/` with `uv run python -m taskflow.worker`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules. Compose does not start a worker yet.
+Compose starts one worker, with the handlers in `backend/examples`. It mounts that folder instead of building it into the image, so restart the worker after changing a handler. For more workers, use `docker compose up --detach --scale worker=3`.
+
+To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
 
 - A worker serves every queue of every application, and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message. It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
@@ -111,7 +116,7 @@ Start one from `backend/` with `uv run python -m taskflow.worker`, with `TASKFLO
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.
 - The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
 - If Postgres is unreachable when a job ends, the slot retries until that deadline. Jobs survive an outage of about 10 s.
-- On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. An ID popped meanwhile goes back to Redis.
+- On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. Compose allows 6 minutes, enough for the default 5-minute timeout; raise `stop_grace_period` if your jobs may run longer. An ID popped meanwhile goes back to Redis.
 - Not done yet: a job stays in `running` if its worker is killed or loses its lease.
 
 ## Handlers
