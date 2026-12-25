@@ -27,6 +27,7 @@ jobs:
       - name: Start the stack and wait until it is healthy
         run: docker compose up --build --detach --wait
       - run: uv run pytest
+      - run: uv run pytest tests/e2e
       - if: failure()
         run: docker compose logs
 
