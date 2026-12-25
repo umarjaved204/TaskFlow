@@ -56,6 +56,24 @@ class JobSummary(BaseModel):
 
 class JobOut(JobSummary):
     payload: Any
+    result: Any = Field(description="What the handler returned; null until the job completes")
+    error_type: str | None = Field(description="Null unless the job failed")
+    error_message: str | None
+
+
+class AttemptOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    attempt: int
+    ready_at: datetime
+    started_at: datetime
+    finished_at: datetime | None
+    error_type: str | None = Field(description="Null if the attempt succeeded or has not finished")
+    error_message: str | None
+
+
+class AttemptList(BaseModel):
+    items: list[AttemptOut]
 
 
 class JobPage(BaseModel):
@@ -89,7 +107,7 @@ def list_jobs(
     cursor: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> JobPage:
-    """List jobs, newest first, without their payloads."""
+    """List jobs, newest first, without their payloads and results."""
     with Session(request.app.state.engine) as session:
         # One extra row shows whether there is another page.
         found = jobs.list_jobs(
@@ -103,3 +121,13 @@ def list_jobs(
 def get_job(request: Request, application_id: CurrentApplication, job_id: UUID) -> JobOut:
     with Session(request.app.state.engine) as session:
         return JobOut.model_validate(jobs.get_job(session, application_id, job_id))
+
+
+@router.get("/{job_id}/attempts")
+def list_attempts(
+    request: Request, application_id: CurrentApplication, job_id: UUID
+) -> AttemptList:
+    """List every time a worker ran the job, oldest first."""
+    with Session(request.app.state.engine) as session:
+        found = jobs.list_attempts(session, application_id, job_id)
+        return AttemptList(items=[AttemptOut.model_validate(attempt) for attempt in found])

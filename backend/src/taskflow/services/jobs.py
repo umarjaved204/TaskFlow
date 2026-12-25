@@ -2,10 +2,10 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, select
+from sqlalchemy import Row, and_, select
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Job, Queue
+from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
 from taskflow.services.errors import NotFoundError
@@ -13,7 +13,7 @@ from taskflow.services.queues import get_queue
 
 type JobRow = Row[*tuple[Any, ...]]
 
-# Everything except the payload, which can be large.
+# Everything except the payload and the result, which can be large.
 _SUMMARY = (
     Job.id,
     Queue.name.label("queue"),
@@ -52,13 +52,25 @@ def submit_job(
 
 def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
     row = session.execute(
-        select(*_SUMMARY, Job.payload)
+        select(*_SUMMARY, Job.payload, Job.result, JobAttempt.error_type, JobAttempt.error_message)
         .join(Queue, Queue.id == Job.queue_id)
+        # The latest attempt. There is none until a worker claims the job.
+        .outerjoin(JobAttempt, and_(JobAttempt.job_id == Job.id, JobAttempt.attempt == Job.attempt))
         .where(Job.id == job_id, Job.application_id == application_id)
     ).one_or_none()
     if row is None:
         raise NotFoundError("There is no such job.")
     return row
+
+
+def list_attempts(session: Session, application_id: UUID, job_id: UUID) -> Sequence[JobAttempt]:
+    """Oldest first."""
+    owned = select(Job.id).where(Job.id == job_id, Job.application_id == application_id)
+    if session.scalar(owned) is None:
+        raise NotFoundError("There is no such job.")
+    return session.scalars(
+        select(JobAttempt).where(JobAttempt.job_id == job_id).order_by(JobAttempt.attempt)
+    ).all()
 
 
 def list_jobs(

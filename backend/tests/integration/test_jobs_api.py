@@ -10,6 +10,8 @@ from sqlalchemy import Engine, update
 from taskflow.db.models import Job
 from taskflow.domain.json_values import MAX_BYTES, MAX_DEPTH
 from taskflow.domain.states import JobStatus
+from taskflow.engine.claim import claim
+from taskflow.engine.finish import Outcome, finish
 
 type Headers = dict[str, str]
 
@@ -202,7 +204,86 @@ def test_another_applications_job_is_invisible(
     assert client.get(URL, headers=outsider, params={"cursor": job_id}).json()["items"] == []
 
 
-def test_lists_leave_payloads_out(client: TestClient, app: Headers) -> None:
+def ending(job: dict[str, Any]) -> tuple[Any, ...]:
+    return job["status"], job["result"], job["error_type"], job["error_message"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (Outcome({"sent": [1, None]}), ("completed", {"sent": [1, None]}, None, None)),
+        (Outcome(None), ("completed", None, None, None)),
+        (Outcome(None, "ValueError", "no"), ("failed", None, "ValueError", "no")),
+    ],
+    ids=["result", "null result", "error"],
+)
+def test_a_finished_job_shows_how_it_ended(
+    engine: Engine,
+    client: TestClient,
+    app: Headers,
+    worker_id: UUID,
+    outcome: Outcome,
+    expected: tuple[Any, ...],
+) -> None:
+    job = submit(client, app).json()
+    url = f"{URL}/{job['id']}"
+
+    def attempts() -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = client.get(f"{url}/attempts", headers=app).json()["items"]
+        return items
+
+    assert ending(job) == ("pending", None, None, None)
+    assert attempts() == []
+
+    claimed = claim(engine, worker_id, UUID(job["id"]))
+    assert claimed is not None
+    assert ending(client.get(url, headers=app).json()) == ("running", None, None, None)
+    [running] = attempts()
+    assert running["started_at"]
+    assert (running["attempt"], running["ready_at"]) == (1, job["ready_at"])
+    assert (running["finished_at"], running["error_type"]) == (None, None)
+
+    assert finish(engine, claimed, outcome)
+    assert ending(client.get(url, headers=app).json()) == expected
+    [finished] = attempts()
+    assert finished["finished_at"] > finished["started_at"]
+    assert (finished["error_type"], finished["error_message"]) == expected[2:]
+
+
+def test_attempts_are_listed_in_order_and_the_job_shows_the_latest(
+    engine: Engine, client: TestClient, app: Headers, worker_id: UUID
+) -> None:
+    job_id = UUID(submit(client, app).json()["id"])
+    for message in ("first", "second"):
+        claimed = claim(engine, worker_id, job_id)
+        assert claimed is not None
+        finish(engine, claimed, Outcome(None, "E", message))
+        if message == "first":  # there are no retries yet
+            with engine.begin() as connection:
+                connection.execute(
+                    update(Job).where(Job.id == job_id).values(status=JobStatus.QUEUED)
+                )
+    items = client.get(f"{URL}/{job_id}/attempts", headers=app).json()["items"]
+    assert [(item["attempt"], item["error_message"]) for item in items] == [
+        (1, "first"),
+        (2, "second"),
+    ]
+    assert client.get(f"{URL}/{job_id}", headers=app).json()["error_message"] == "second"
+
+
+def test_attempts_of_another_applications_job_look_missing(
+    client: TestClient, app: Headers, new_app: Callable[[], Headers]
+) -> None:
+    job_id = submit(client, app).json()["id"]
+    outsider = new_app()
+    theirs = client.get(f"{URL}/{job_id}/attempts", headers=outsider)
+    missing = client.get(f"{URL}/{uuid4()}/attempts", headers=outsider)
+    assert theirs.status_code == missing.status_code == 404
+    assert theirs.json() == missing.json()
+
+
+def test_lists_leave_payloads_and_results_out(client: TestClient, app: Headers) -> None:
     submit(client, app, payload="big")
     [job] = client.get(URL, headers=app).json()["items"]
     assert "payload" not in job
+    assert "result" not in job
