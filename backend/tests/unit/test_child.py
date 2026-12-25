@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from taskflow.domain.json_values import MAX_BYTES
 from taskflow.engine.claim import Claim
 from taskflow.engine.finish import Outcome
 from taskflow.worker import child as child_module
@@ -47,7 +48,7 @@ def child(monkeypatch: pytest.MonkeyPatch) -> Iterator[Child]:
 
 
 def test_a_handler_gets_its_job_and_the_child_is_reused(child: Child) -> None:
-    claim = Claim(uuid4(), 7, "echo", {"text": "é" * 300_000}, 20)  # more than a pipe can buffer
+    claim = Claim(uuid4(), 7, "echo", {"text": "é" * 100_000}, 20)  # more than a pipe can buffer
     outcome = child.run(claim)
     assert outcome is not None
     assert outcome == Outcome(
@@ -68,7 +69,31 @@ def test_a_handler_gets_its_job_and_the_child_is_reused(child: Child) -> None:
         ("nope", "unknown_task", "No handler for task 'nope'."),
         ("fail", "ValueError", "no such address"),
         ("exit", "SystemExit", "done here"),
-        ("return_a_set", "TypeError", "Object of type set is not JSON serializable"),
+        (
+            "return_a_set",
+            "invalid_result",
+            "The result is not JSON: Object of type set is not JSON serializable",
+        ),
+        (
+            "return_nan",
+            "invalid_result",
+            "The result cannot be stored: NaN and infinite numbers are not JSON.",
+        ),
+        (
+            "return_nul",
+            "invalid_result",
+            "The result cannot be stored: text must not contain NUL characters.",
+        ),
+        (
+            "return_itself",
+            "invalid_result",
+            "The result is not JSON: Circular reference detected",
+        ),
+        (
+            "return_too_much",
+            "result_too_large",
+            "The result is too large: 5000002 bytes of JSON; the limit is 262144.",
+        ),
     ],
 )
 def test_an_error_is_reported_and_the_child_stays_usable(
@@ -77,6 +102,18 @@ def test_an_error_is_reported_and_the_child_stays_usable(
     before = pid(child)
     assert child.run(job(task)) == Outcome(None, error_type, error_message)
     assert pid(child) == before
+
+
+def test_results_up_to_the_limit_are_kept(child: Child) -> None:
+    longest = MAX_BYTES - 2  # the quotes make up the difference
+    assert child.run(job("return_text", longest)) == Outcome("x" * longest)
+    over = child.run(job("return_text", longest + 1))
+    assert over is not None
+    assert over.error_type == "result_too_large"
+
+
+def test_a_tuple_becomes_a_list(child: Child) -> None:
+    assert child.run(job("return_a_tuple")) == Outcome([1, 2])
 
 
 def test_a_handler_stuck_in_a_busy_loop_is_killed_on_time(child: Child) -> None:

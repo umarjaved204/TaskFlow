@@ -13,6 +13,12 @@ from threading import Event, Thread, Timer
 from typing import Any
 from uuid import UUID
 
+from taskflow.domain.json_values import (
+    InvalidJsonError,
+    JsonTooLargeError,
+    check_json,
+    check_size,
+)
 from taskflow.engine.claim import Claim
 from taskflow.engine.finish import Outcome
 from taskflow.observability.logs import configure_logging
@@ -174,13 +180,36 @@ def _main(pipe: Connection, modules: Sequence[str], worker_id: UUID) -> None:
         fields.update(job_id=job_id, attempt=attempt)
         pipe.send(_STARTED)
         try:
-            # Only plain JSON values go back: the parent has not imported the handlers' classes.
-            outcome = Outcome(result=json.loads(json.dumps(handler(payload, job_id, attempt))))
+            result = handler(payload, job_id, attempt)
         except (Exception, SystemExit) as error:
             logger.exception("The handler failed")  # the only place its traceback goes
             outcome = Outcome(error_type=type(error).__name__, error_message=str(error))
+        else:
+            outcome = _check_result(result)
         del fields["job_id"], fields["attempt"]
         pipe.send(outcome)
+
+
+def _check_result(result: object) -> Outcome:
+    """Only a result that Postgres can store may complete the job."""
+    try:
+        # Only plain JSON values go back: the parent has not imported the handlers' classes.
+        result = json.loads(json.dumps(result))
+        check_json(result)
+        check_size(result)
+    except JsonTooLargeError as error:
+        return Outcome(
+            error_type="result_too_large", error_message=f"The result is too large: {error}."
+        )
+    except InvalidJsonError as error:
+        return Outcome(
+            error_type="invalid_result", error_message=f"The result cannot be stored: {error}."
+        )
+    except Exception as error:  # json.dumps runs the result's own code, which can raise anything
+        return Outcome(
+            error_type="invalid_result", error_message=f"The result is not JSON: {error}"
+        )
+    return Outcome(result=result)
 
 
 def _exit_with_parent() -> None:

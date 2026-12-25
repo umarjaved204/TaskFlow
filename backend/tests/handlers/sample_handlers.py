@@ -71,3 +71,36 @@ def exit_(payload: Any, job_id: UUID, attempt: int) -> None:
 @task("return_a_set")
 def return_a_set(payload: Any, job_id: UUID, attempt: int) -> object:
     return {1, 2}
+
+
+@task("return_nan")
+def return_nan(payload: Any, job_id: UUID, attempt: int) -> object:
+    return [float("nan")]
+
+
+@task("return_nul")
+def return_nul(payload: Any, job_id: UUID, attempt: int) -> object:
+    return {"text": "nul \0"}
+
+
+@task("return_itself")
+def return_itself(payload: Any, job_id: UUID, attempt: int) -> object:
+    """A list inside itself has no end."""
+    result: list[object] = []
+    result.append(result)
+    return result
+
+
+@task("return_text")
+def return_text(payload: int, job_id: UUID, attempt: int) -> object:
+    return "x" * payload
+
+
+@task("return_too_much")
+def return_too_much(payload: Any, job_id: UUID, attempt: int) -> object:
+    return "x" * 5_000_000
+
+
+@task("return_a_tuple")
+def return_a_tuple(payload: Any, job_id: UUID, attempt: int) -> object:
+    return (1, 2)

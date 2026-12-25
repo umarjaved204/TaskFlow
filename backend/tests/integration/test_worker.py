@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy import Engine, select, text, update
 
@@ -78,7 +79,13 @@ def test_a_worker_runs_jobs_from_a_queue_created_after_it_started(
     assert [line["message"] for line in lines(log)] == ["Worker started"]
 
     queue_id = new_queue()
-    tasks = ["echo", "log", "fail", "fail_oddly", "fail_hugely", "nope", "die"]
+    bad_results = {
+        "return_a_set": "invalid_result",
+        "return_nan": "invalid_result",
+        "return_nul": "invalid_result",
+        "return_too_much": "result_too_large",
+    }
+    tasks = ["echo", "log", "fail", "fail_oddly", "fail_hugely", "nope", "die", *bad_results]
     ids = {}
     for task in tasks:
         ids[task] = UUID(add_jobs(engine, queue_id).pop())
@@ -116,6 +123,7 @@ def test_a_worker_runs_jobs_from_a_queue_created_after_it_started(
         "fail_hugely": ("failed", "ValueError"),
         "nope": ("failed", "unknown_task"),
         "die": ("failed", "process_died"),
+        **{task: ("failed", error_type) for task, error_type in bad_results.items()},
     }
     assert rows["echo"].result["job_id"] == str(ids["echo"])
     assert rows["fail_oddly"].error_message == "nul � and half a pair ?"
@@ -145,7 +153,24 @@ def test_a_worker_runs_jobs_from_a_queue_created_after_it_started(
         "fail_hugely": [*failed, "Job finished"],
         "nope": plain,
         "die": plain,
+        **dict.fromkeys(bad_results, plain),
     }
+
+
+def test_a_traceback_is_logged_but_never_returned(
+    log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
+) -> None:
+    app = new_app()
+    client.post("/api/v1/queues", headers=app, json={"name": "q"})
+    job = client.post("/api/v1/jobs", headers=app, json={"queue": "q", "task": "fail"}).json()
+    url = f"/api/v1/jobs/{job['id']}"
+    eventually(lambda: client.get(url, headers=app).json()["status"] == "failed", log)
+    for response in (client.get(url, headers=app), client.get(f"{url}/attempts", headers=app)):
+        assert "no such address" in response.text
+        assert "Traceback" not in response.text
+        assert "sample_handlers" not in response.text
+    [failure] = [line for line in lines(log) if line["message"] == "The handler failed"]
+    assert "sample_handlers" in failure["traceback"]
 
 
 def test_a_worker_without_handlers_refuses_to_start() -> None:
