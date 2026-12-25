@@ -1,0 +1,108 @@
+"""Commands for the person who runs TaskFlow: python -m taskflow.admin --help"""
+
+import argparse
+import io
+import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from taskflow.config import Settings
+from taskflow.db.models import ApiKey
+from taskflow.services.api_keys import create_key, list_keys, revoke_key
+from taskflow.services.applications import create_application
+from taskflow.services.errors import ConflictError, NotFoundError
+
+ACTOR = "cli"
+
+
+def _name(value: str) -> str:
+    value = value.strip()
+    if not 1 <= len(value) <= 100 or not value.isprintable():
+        raise argparse.ArgumentTypeError("must be 1 to 100 printable characters")
+    return value
+
+
+def _days(value: str) -> int:
+    if not value.isdecimal() or not 1 <= int(value) <= 3650:
+        raise argparse.ArgumentTypeError("must be a whole number from 1 to 3650")
+    return int(value)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m taskflow.admin")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("create-app", help="create an application")
+    command.add_argument("name", type=_name)
+
+    command = commands.add_parser("create-key", help="create an API key and print it once")
+    command.add_argument("application", help="the application's name")
+    command.add_argument("name", type=_name, help="a label, such as what will use the key")
+    command.add_argument("--expires-in-days", type=_days, metavar="DAYS")
+
+    command = commands.add_parser("list-keys", help="list an application's keys, without secrets")
+    command.add_argument("application", help="the application's name")
+
+    command = commands.add_parser("revoke-key", help="stop a key from working, permanently")
+    command.add_argument("prefix", help="the key's prefix, from list-keys")
+    return parser
+
+
+def _describe(key: ApiKey, now: datetime) -> str:
+    if key.revoked_at is not None:
+        status = "revoked"
+    elif key.expires_at is not None and key.expires_at <= now:
+        status = "expired"
+    else:
+        status = "active"
+    expires = f"{key.expires_at:%Y-%m-%d}" if key.expires_at else "never"
+    return f"{key.prefix}  {status:<7}  {key.created_at:%Y-%m-%d}  {expires:<10}  {key.name}"
+
+
+def _run(session: Session, args: argparse.Namespace) -> list[str]:
+    match args.command:
+        case "create-app":
+            return [str(create_application(session, args.name, actor=ACTOR).id)]
+        case "create-key":
+            days = args.expires_in_days
+            expires_at = datetime.now(UTC) + timedelta(days=days) if days else None
+            key = create_key(
+                session, args.application, args.name, expires_at=expires_at, actor=ACTOR
+            )
+            return [key]
+        case "list-keys":
+            now = datetime.now(UTC)
+            header = f"{'PREFIX':<12}  {'STATUS':<7}  {'CREATED':<10}  {'EXPIRES':<10}  NAME"
+            return [header, *(_describe(key, now) for key in list_keys(session, args.application))]
+        case _:
+            revoke_key(session, args.prefix, actor=ACTOR)
+            return []
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    engine = create_engine(Settings().database_url.get_secret_value(), hide_parameters=True)
+    try:
+        with Session(engine) as session, session.begin():
+            lines = _run(session, args)
+    except (ConflictError, NotFoundError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    finally:
+        engine.dispose()
+
+    # Only after the commit, so a key that was printed always works.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")  # names may not fit the console encoding
+    for line in lines:
+        print(line)
+    if args.command == "create-key":
+        print("Store this key now. It cannot be shown again.", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

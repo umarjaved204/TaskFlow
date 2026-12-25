@@ -39,6 +39,17 @@ Settings come from environment variables, then from `.env` in the repository roo
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
 
+## Applications and API keys
+
+Run these in the API container, or as `uv run python -m taskflow.admin ...` from `backend/`:
+
+- Create an application: `docker compose exec api python -m taskflow.admin create-app shop`
+- Create a key: `docker compose exec api python -m taskflow.admin create-key shop ci --expires-in-days 90`. The key is shown once. Leave out the option for a key that never expires.
+- List keys: `docker compose exec api python -m taskflow.admin list-keys shop`
+- Revoke a key, using the prefix from the list: `docker compose exec api python -m taskflow.admin revoke-key 0a1b2c3d4e5f`
+
+Clients send the key as `Authorization: Bearer <key>`. Creating and revoking are recorded in the `audit_log` table, in the same transaction as the change.
+
 ## Logs
 
 Every process logs one JSON object per line to stderr. To run the API on your machine instead of in Compose, use `uv run python -m taskflow.api` from `backend/`.
