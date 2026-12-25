@@ -3,9 +3,9 @@ import time
 from uuid import uuid4
 
 from starlette.datastructures import MutableHeaders
-from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from taskflow.api.errors import error_response
 from taskflow.observability.logs import log_context
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ class RequestLogMiddleware:
                 logger.exception("Unhandled error")
                 if status is not None:
                     raise
-                response = JSONResponse({"detail": "Internal server error"}, status_code=500)
+                response = error_response(500, "Internal server error.")
                 await response(scope, receive, send_with_id)
             finally:
                 fields = {

@@ -19,7 +19,7 @@ def _current_application(
         if application_id is not None:
             return application_id
     # One answer for every case, so a caller cannot tell a revoked key from an unknown one.
-    raise HTTPException(401, "Invalid API key", headers={"WWW-Authenticate": "Bearer"})
+    raise HTTPException(401, "Invalid API key.", headers={"WWW-Authenticate": "Bearer"})
 
 
 # The only source of the application's identity. Never take it from the request itself.

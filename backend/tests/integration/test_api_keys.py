@@ -99,7 +99,7 @@ def test_every_unusable_key_gets_the_same_401(engine: Engine, client: TestClient
         case: (r.status_code, r.text, r.headers.get("WWW-Authenticate"))
         for case, r in responses.items()
     }
-    expected = (401, '{"detail":"Invalid API key"}', "Bearer")
+    expected = (401, '{"error":{"code":"unauthorized","message":"Invalid API key."}}', "Bearer")
     assert seen == dict.fromkeys(rejected, expected)
     assert client.get("/whoami", headers=bearer(good)).status_code == 200
 

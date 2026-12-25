@@ -6,8 +6,9 @@ from fastapi import FastAPI
 from redis import Redis
 from sqlalchemy import create_engine
 
-from taskflow.api import health
+from taskflow.api import errors, health
 from taskflow.api.request_log import RequestLogMiddleware
+from taskflow.api.v1 import queues
 from taskflow.config import Settings
 
 
@@ -37,5 +38,7 @@ def create_app() -> FastAPI:
     app.state.engine = engine
     app.state.redis = redis
     app.add_middleware(RequestLogMiddleware)
+    errors.install(app)
     app.include_router(health.router)
+    app.include_router(queues.router, prefix="/api/v1")
     return app

@@ -68,6 +68,16 @@ Compose applies migrations before the API starts. To work on them, from `backend
 
 A test runs every migration up, down and up again, and fails if the models and migrations differ.
 
+## Errors
+
+Every API error has the same shape. `code` is for programs, `message` is for people, and `details` appears only for invalid requests.
+
+```json
+{"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
+```
+
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+
 ## Health endpoints
 
 - `/healthz`: the process is alive.

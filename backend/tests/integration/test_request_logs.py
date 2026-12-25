@@ -58,7 +58,9 @@ def test_an_unhandled_error_is_logged_with_the_id_the_client_got(
     with TestClient(app) as client:
         response = client.post("/fails", params={"key": KEY}, headers=HEADERS, json={"key": KEY})
     assert response.status_code == 500
-    assert response.json() == {"detail": "Internal server error"}
+    assert response.json() == {
+        "error": {"code": "internal_server_error", "message": "Internal server error."}
+    }
     error, finished = lines_for(output.getvalue(), response.headers["X-Request-ID"])
     assert "DivisionByZero" in error["traceback"]
     assert finished["status"] == 500
