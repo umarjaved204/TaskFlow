@@ -1,9 +1,12 @@
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
     DateTime,
+    Enum,
     ForeignKey,
+    ForeignKeyConstraint,
     LargeBinary,
     MetaData,
     String,
@@ -11,7 +14,10 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from taskflow.domain.states import JobStatus
 
 
 class Base(DeclarativeBase):
@@ -50,12 +56,45 @@ class ApiKey(Base):
 
 class Queue(Base):
     __tablename__ = "queues"
-    __table_args__ = (UniqueConstraint("application_id", "name"),)
+    __table_args__ = (
+        UniqueConstraint("application_id", "name"),
+        UniqueConstraint("id", "application_id"),  # target of the foreign key in Job
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     application_id: Mapped[UUID] = mapped_column(ForeignKey("applications.id"))
     name: Mapped[str] = mapped_column(String(63))
     default_timeout_seconds: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    __table_args__ = (
+        # Both columns together, so a job cannot use another application's queue.
+        ForeignKeyConstraint(
+            ["queue_id", "application_id"], ["queues.id", "queues.application_id"]
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    application_id: Mapped[UUID]
+    queue_id: Mapped[UUID]
+    task: Mapped[str] = mapped_column(String(200))
+    payload: Mapped[Any] = mapped_column(JSONB)
+    # Change it only through taskflow.engine.transitions.
+    status: Mapped[JobStatus] = mapped_column(
+        Enum(
+            JobStatus,
+            name="status",
+            native_enum=False,
+            create_constraint=True,
+            length=20,
+            values_callable=lambda states: [state.value for state in states],
+        )
+    )
+    timeout_seconds: Mapped[int]
+    ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

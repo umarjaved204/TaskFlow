@@ -68,6 +68,12 @@ Compose applies migrations before the API starts. To work on them, from `backend
 
 A test runs every migration up, down and up again, and fails if the models and migrations differ.
 
+## Job states
+
+The allowed changes are listed once, in `taskflow/domain/states.py`. Every status change starts from `transition(...)` in `taskflow/engine/transitions.py`, which only updates jobs in an allowed state. If it changes no row, another process got there first.
+
+A new state also needs a migration, because Postgres checks the list too.
+
 ## Errors
 
 Every API error has the same shape. `code` is for programs, `message` is for people, and `details` appears only for invalid requests.
