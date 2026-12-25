@@ -1,0 +1,41 @@
+[project]
+name = "taskflow"
+version = "0.1.0"
+description = "Distributed background job processing platform"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20",
+    "anyio>=4",
+    "fastapi>=0.168",
+    "psycopg[binary]>=3.3",
+    "pydantic-settings>=2.16",
+    "redis>=8.2",
+    "sqlalchemy>=2.1,<3",
+    "uvicorn>=0.58",
+]
+
+[dependency-groups]
+dev = ["httpx2>=2.18", "mypy>=2.5", "pytest>=9.2", "ruff>=0.17"]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "migrations"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+filterwarnings = ["error"]
