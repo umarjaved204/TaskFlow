@@ -3,19 +3,21 @@ import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from redis import Redis
-from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy import Engine, create_engine, insert, make_url, select, text
 from sqlalchemy.orm import Session
 
 from taskflow.api.app import create_app
 from taskflow.config import Settings
 from taskflow.connections import connect_redis
+from taskflow.db.models import Application, Job, Queue, Worker
+from taskflow.domain.states import JobStatus
 from taskflow.observability.logs import JsonFormatter
 from taskflow.services.api_keys import create_key
 from taskflow.services.applications import create_application
@@ -98,3 +100,57 @@ def new_app(engine: Engine) -> Callable[[], dict[str, str]]:
         return {"Authorization": f"Bearer {key}"}
 
     return create
+
+
+@pytest.fixture
+def new_queue(engine: Engine) -> Callable[[], UUID]:
+    """A function that creates a queue in an application of its own."""
+
+    def create() -> UUID:
+        with Session(engine) as session, session.begin():
+            application = Application(name=f"app-{uuid4()}")
+            session.add(application)
+            session.flush()
+            queue = Queue(application_id=application.id, name="q", default_timeout_seconds=60)
+            session.add(queue)
+            session.flush()
+            return queue.id
+
+    return create
+
+
+@pytest.fixture
+def queue_id(new_queue: Callable[[], UUID]) -> UUID:
+    return new_queue()
+
+
+@pytest.fixture
+def add_jobs() -> Callable[..., set[str]]:
+    """A function that adds pending jobs to a queue and returns their IDs."""
+
+    def add(engine: Engine, queue_id: UUID, count: int = 1) -> set[str]:
+        with engine.begin() as connection:
+            application_id = connection.scalar(
+                select(Queue.application_id).where(Queue.id == queue_id)
+            )
+            row: dict[str, object] = {
+                "application_id": application_id,
+                "queue_id": queue_id,
+                "task": "t",
+                "payload": {},
+                "status": JobStatus.PENDING,
+                "timeout_seconds": 60,
+            }
+            ids = connection.scalars(insert(Job).values([row] * count).returning(Job.id))
+            return {str(job_id) for job_id in ids}
+
+    return add
+
+
+@pytest.fixture
+def worker_id(engine: Engine) -> UUID:
+    with Session(engine) as session, session.begin():
+        worker = Worker(host="test")
+        session.add(worker)
+        session.flush()
+        return worker.id

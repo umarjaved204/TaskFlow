@@ -5,47 +5,21 @@ import time
 from collections.abc import Callable
 from threading import Barrier, Thread
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from redis import Redis, RedisError
-from sqlalchemy import Engine, create_engine, insert, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, create_engine, select
 
 from taskflow.broker import ready
 from taskflow.config import Settings
 from taskflow.connections import connect_redis
-from taskflow.db.models import Application, Job, Queue
+from taskflow.db.models import Job
 from taskflow.domain.states import JobStatus
 from taskflow.engine import dispatch
 from taskflow.engine.dispatch import Dispatcher, dispatch_batch
 
-
-@pytest.fixture
-def queue_id(engine: Engine) -> UUID:
-    with Session(engine) as session, session.begin():
-        application = Application(name=f"app-{uuid4()}")
-        session.add(application)
-        session.flush()
-        queue = Queue(application_id=application.id, name="q", default_timeout_seconds=60)
-        session.add(queue)
-        session.flush()
-        return queue.id
-
-
-def add_jobs(engine: Engine, queue_id: UUID, count: int = 1) -> set[str]:
-    with engine.begin() as connection:
-        application_id = connection.scalar(select(Queue.application_id).where(Queue.id == queue_id))
-        row: dict[str, object] = {
-            "application_id": application_id,
-            "queue_id": queue_id,
-            "task": "t",
-            "payload": {},
-            "status": JobStatus.PENDING,
-            "timeout_seconds": 60,
-        }
-        ids = connection.scalars(insert(Job).values([row] * count).returning(Job.id))
-        return {str(job_id) for job_id in ids}
+type AddJobs = Callable[..., set[str]]
 
 
 def statuses(engine: Engine, queue_id: UUID) -> list[JobStatus]:
@@ -67,7 +41,9 @@ def eventually(check: Callable[[], bool]) -> None:
         time.sleep(0.05)
 
 
-def test_oldest_job_first_scored_by_ready_at(engine: Engine, redis: Redis, queue_id: UUID) -> None:
+def test_oldest_job_first_scored_by_ready_at(
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
+) -> None:
     ids = [add_jobs(engine, queue_id).pop() for _ in range(3)]
     dispatch_batch(engine, redis)
     assert in_redis(redis, queue_id) == ids
@@ -79,7 +55,7 @@ def test_oldest_job_first_scored_by_ready_at(engine: Engine, redis: Redis, queue
 
 
 def test_dying_between_the_push_and_the_commit_loses_nothing(
-    engine: Engine, redis: Redis, queue_id: UUID
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
 ) -> None:
     ids = add_jobs(engine, queue_id)
     script = """
@@ -113,7 +89,7 @@ dispatch_batch(connect_postgres(Settings(), pool_size=1), connect_redis(Settings
 
 
 def test_a_failed_push_leaves_jobs_pending(
-    engine: Engine, redis: Redis, queue_id: UUID, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_jobs(engine, queue_id)
 
@@ -137,7 +113,7 @@ def test_redis_is_checked_before_postgres_is_touched(monkeypatch: pytest.MonkeyP
 
 
 def test_two_dispatchers_lose_no_jobs(
-    engine: Engine, redis: Redis, queue_id: UUID, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dispatch, "BATCH_SIZE", 10)
     ids = add_jobs(engine, queue_id, 500)
@@ -160,7 +136,7 @@ def test_two_dispatchers_lose_no_jobs(
 
 
 def test_a_dispatcher_skips_jobs_another_one_has_locked(
-    engine: Engine, redis: Redis, queue_id: UUID
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
 ) -> None:
     [locked] = add_jobs(engine, queue_id)
     [free] = add_jobs(engine, queue_id)
@@ -173,7 +149,7 @@ def test_a_dispatcher_skips_jobs_another_one_has_locked(
 
 
 def test_the_sweep_recovers_when_redis_returns(
-    engine: Engine, redis: Redis, queue_id: UUID, output: io.StringIO
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs, output: io.StringIO
 ) -> None:
     pool = redis.connection_pool
     port = pool.connection_kwargs["port"]
@@ -198,7 +174,7 @@ def test_the_sweep_recovers_when_redis_returns(
 
 
 def test_the_scheduler_process_picks_up_missed_jobs(
-    engine: Engine, redis: Redis, queue_id: UUID
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
 ) -> None:
     process = subprocess.Popen([sys.executable, "-m", "taskflow.scheduler"])
     try:
