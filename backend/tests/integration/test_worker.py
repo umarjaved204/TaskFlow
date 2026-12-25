@@ -1,0 +1,153 @@
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import pytest
+from redis import Redis
+from sqlalchemy import Engine, select, text, update
+
+from taskflow.db.models import Job, JobAttempt, Worker
+from taskflow.engine.dispatch import dispatch_batch
+
+type AddJobs = Callable[..., set[str]]
+
+HANDLERS = Path(__file__).parents[1] / "handlers"
+
+
+@pytest.fixture
+def log(engine: Engine, redis: Redis, tmp_path: Path) -> Iterator[Path]:
+    """The output of a real worker process, started with no queues or jobs at all."""
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE applications, workers CASCADE"))
+    redis.flushdb()
+    path = tmp_path / "worker.log"
+    with path.open("wb") as stream:
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "taskflow.worker"],
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join([str(HANDLERS), os.environ.get("PYTHONPATH", "")]),
+                "TASKFLOW_TASK_MODULES": "sample_handlers",
+                "TASKFLOW_WORKER_SLOTS": "2",
+            },
+            stdout=stream,
+            stderr=stream,
+        )
+    try:
+        eventually(lambda: "Worker started" in path.read_text(), path)
+        assert worker.poll() is None
+        yield path
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def eventually(check: Callable[[], bool], log: Path) -> None:
+    deadline = time.monotonic() + 40
+    while not check():
+        assert time.monotonic() < deadline, log.read_text()[-3000:]
+        time.sleep(0.1)
+
+
+def lines(log: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_a_worker_runs_jobs_from_a_queue_created_after_it_started(
+    engine: Engine,
+    redis: Redis,
+    log: Path,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+) -> None:
+    time.sleep(2.5)  # with no queues, long enough for several turns of each slot
+    assert [line["message"] for line in lines(log)] == ["Worker started"]
+
+    queue_id = new_queue()
+    tasks = ["echo", "log", "fail", "fail_oddly", "fail_hugely", "nope", "die"]
+    ids = {}
+    for task in tasks:
+        ids[task] = UUID(add_jobs(engine, queue_id).pop())
+        with engine.begin() as connection:
+            connection.execute(update(Job).where(Job.id == ids[task]).values(task=task))
+    while dispatch_batch(engine, redis):
+        pass
+
+    def ended() -> bool:
+        with engine.connect() as connection:
+            statuses = connection.scalars(select(Job.status)).all()
+        return {str(status) for status in statuses} <= {"completed", "failed"}
+
+    eventually(ended, log)
+    with engine.connect() as connection:
+        found = connection.execute(
+            select(
+                Job.task,
+                Job.status,
+                Job.result,
+                JobAttempt.error_type,
+                JobAttempt.error_message,
+                JobAttempt.worker_id,
+            ).join(JobAttempt, JobAttempt.job_id == Job.id)
+        ).all()
+        [worker_id] = connection.scalars(select(Worker.id)).all()
+    rows = {row.task: row for row in found}
+    assert len(found) == len(tasks)
+    assert {row.worker_id for row in found} == {worker_id}
+    assert {task: (str(row.status), row.error_type) for task, row in rows.items()} == {
+        "echo": ("completed", None),
+        "log": ("completed", None),
+        "fail": ("failed", "ValueError"),
+        "fail_oddly": ("failed", "ValueError"),
+        "fail_hugely": ("failed", "ValueError"),
+        "nope": ("failed", "unknown_task"),
+        "die": ("failed", "process_died"),
+    }
+    assert rows["echo"].result["job_id"] == str(ids["echo"])
+    assert rows["fail_oddly"].error_message == "nul � and half a pair ?"
+    assert rows["fail_hugely"].error_message == "x" * 1999 + "…"
+    assert not any("Traceback" in (row.error_message or "") for row in found)
+
+    finished = [line for line in lines(log) if line["message"] == "Job finished"]
+    assert len(finished) == len(tasks)
+
+    # Every line about a job, whoever logged it, names the job, the attempt and the worker.
+    messages: dict[str, list[str]] = {task: [] for task in tasks}
+    task_of = {str(job_id): task for task, job_id in ids.items()}
+    for line in lines(log):
+        assert line["worker_id"] == str(worker_id)
+        if line["message"] == "Worker started":
+            continue
+        assert line["attempt"] == 1, line["message"]
+        messages[task_of[line["job_id"]]].append(line["message"])
+        if line["message"] == "The handler failed":
+            assert "raise ValueError" in line["traceback"]
+    plain, failed = ["Job started", "Job finished"], ["Job started", "The handler failed"]
+    assert messages == {
+        "echo": plain,
+        "log": ["Job started", "from the handler", "from a thread", "Job finished"],
+        "fail": [*failed, "Job finished"],
+        "fail_oddly": [*failed, "Job finished"],
+        "fail_hugely": [*failed, "Job finished"],
+        "nope": plain,
+        "die": plain,
+    }
+
+
+def test_a_worker_without_handlers_refuses_to_start() -> None:
+    worker = subprocess.run(
+        [sys.executable, "-m", "taskflow.worker"],
+        env={**os.environ, "TASKFLOW_TASK_MODULES": " , "},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert worker.returncode == 1
+    assert "TASKFLOW_TASK_MODULES" in worker.stderr

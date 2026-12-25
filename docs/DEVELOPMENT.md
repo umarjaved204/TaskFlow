@@ -37,6 +37,8 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
+| `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
+| `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
 
@@ -57,6 +59,8 @@ Every process logs one JSON object per line to stderr. To run the API on your ma
 
 - `log_context(...)` in `taskflow.observability.logs` adds fields to every line logged inside its block.
 - Each API response has an `X-Request-ID` header. Search the logs for that value to see everything the request logged.
+- In a worker, every line about a job has `worker_id`, `job_id` and `attempt`, including what a handler logs through `logging`. Its `print` output does not. If a claim fails there is no `attempt` yet.
+- A handler's traceback goes to the log only. It is neither stored nor returned by the API.
 - Never log request headers, query strings, job payloads or API keys.
 
 ## Migrations
@@ -95,7 +99,16 @@ A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the
 - Known gap: that rotation is per queue, not per application. An application with more queues gets a larger share of the workers.
 - The Redis client used for popping needs a socket timeout longer than `POP_SECONDS`.
 
-There is no worker process yet, and nothing acts on an expired lease until Stage 3.
+Nothing acts on an expired lease until Stage 3.
+
+## Workers
+
+Start one from `backend/` with `uv run python -m taskflow.worker`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules. Compose does not start a worker yet.
+
+- A worker serves every queue of every application, and re-reads the list every 5 s.
+- `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message. It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
+- Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
+- Not done yet: leases are not renewed, and stopping a worker abandons its running jobs in `running`. The same happens if Postgres is down when a job ends, or refuses its result, such as one with a NUL character or `NaN`.
 
 ## Handlers
 

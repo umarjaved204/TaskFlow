@@ -16,3 +16,6 @@ class Settings(BaseSettings):
     api_threads: int = Field(default=20, ge=1)
     # Every worker watches every queue, so each one makes every pop a little slower.
     max_queues_per_application: int = Field(default=20, ge=1)
+    # Each slot runs one job at a time in a Python process of its own.
+    worker_slots: int = Field(default=4, ge=1)
+    task_modules: str = ""  # comma-separated; only workers need it
