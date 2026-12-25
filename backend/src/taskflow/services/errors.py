@@ -4,3 +4,11 @@ class NotFoundError(Exception):
 
 class ConflictError(Exception):
     """The change clashes with something that already exists."""
+
+    code = "conflict"
+
+
+class QueueLimitError(ConflictError):
+    """The application already has as many queues as it may have."""
+
+    code = "queue_limit_reached"

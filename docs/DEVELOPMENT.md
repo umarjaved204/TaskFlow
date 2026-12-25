@@ -36,6 +36,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_REDIS_URL` | Backend | Required |
 | `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
+| `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
 
@@ -91,6 +92,7 @@ A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the
 - A claim waits for the job's row lock. Never add `SKIP LOCKED`: during dispatch the ID may already have been popped while the row is still locked, and skipping it would lose the job's only ID.
 - If Postgres fails during a claim, the ID goes back with its original score and the slot pauses for a second.
 - Redis serves the first non-empty queue it is given, so each slot starts its list just after the queue it served last.
+- Known gap: that rotation is per queue, not per application. An application with more queues gets a larger share of the workers.
 - The Redis client used for popping needs a socket timeout longer than `POP_SECONDS`.
 
 There is no worker process yet, and nothing acts on an expired lease until Stage 3.
@@ -124,7 +126,7 @@ Every API error has the same shape. `code` is for programs, `message` is for peo
 {"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
 ```
 
-Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` for one queue too many. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
 
 ## Health endpoints
 

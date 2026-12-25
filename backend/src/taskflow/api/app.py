@@ -34,6 +34,7 @@ def create_app() -> FastAPI:
         engine.dispose()
 
     app = FastAPI(title="TaskFlow", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
     app.state.engine = engine
     app.state.redis = redis
     app.state.dispatcher = dispatcher

@@ -77,4 +77,4 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(ConflictError)
     async def conflict(_: Request, error: ConflictError) -> JSONResponse:
-        return error_response(409, str(error))
+        return error_response(409, str(error), code=error.code)

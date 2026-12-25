@@ -14,3 +14,5 @@ class Settings(BaseSettings):
     api_port: int = 8000
     # The database pool has a connection for each, so a request thread never waits for one.
     api_threads: int = Field(default=20, ge=1)
+    # Every worker watches every queue, so each one makes every pop a little slower.
+    max_queues_per_application: int = Field(default=20, ge=1)

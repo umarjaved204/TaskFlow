@@ -51,6 +51,7 @@ def create_queue(
             application_id,
             body.name,
             default_timeout_seconds=body.default_timeout_seconds,
+            limit=request.app.state.settings.max_queues_per_application,
         )
         return QueueOut.model_validate(queue)
 

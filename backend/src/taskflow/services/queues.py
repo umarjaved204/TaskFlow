@@ -2,24 +2,32 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Queue
-from taskflow.services.errors import ConflictError, NotFoundError
+from taskflow.db.models import Application, Queue
+from taskflow.services.errors import ConflictError, NotFoundError, QueueLimitError
 
 
 def create_queue(
-    session: Session, application_id: UUID, name: str, *, default_timeout_seconds: int
+    session: Session, application_id: UUID, name: str, *, default_timeout_seconds: int, limit: int
 ) -> Queue:
+    # One create at a time per application, or two could both see room for one more. The lock does
+    # not hold up inserts that only refer to the application, such as a new API key.
+    session.execute(
+        select(Application.id)
+        .where(Application.id == application_id)
+        .with_for_update(key_share=True)
+    )
+    names = session.scalars(select(Queue.name).where(Queue.application_id == application_id)).all()
+    if name in names:
+        raise ConflictError(f"A queue named {name!r} already exists.")
+    if len(names) >= limit:
+        raise QueueLimitError(f"An application can have at most {limit} queue(s).")
     queue = Queue(
         application_id=application_id, name=name, default_timeout_seconds=default_timeout_seconds
     )
     session.add(queue)
-    try:
-        session.flush()
-    except IntegrityError as error:
-        raise ConflictError(f"A queue named {name!r} already exists.") from error
+    session.flush()
     return queue
 
 

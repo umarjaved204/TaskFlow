@@ -1,3 +1,4 @@
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -5,6 +6,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, select, text
+
+from taskflow.api.app import create_app
+from taskflow.db.models import Application
 
 type NewApp = Callable[[], dict[str, str]]
 
@@ -50,6 +55,61 @@ def test_only_one_of_many_simultaneous_creates_wins(new_app: NewApp, client: Tes
     with ThreadPoolExecutor(8) as pool:
         assert sorted(pool.map(create, range(8))) == [201] + [409] * 7
     assert names(client, app) == ["race"]
+
+
+def test_simultaneous_creates_cannot_pass_the_limit(
+    engine: Engine, new_app: NewApp, client: TestClient
+) -> None:
+    app = new_app()
+    for number in range(19):  # one short of the default limit
+        assert client.post(URL, headers=app, json={"name": f"q{number}"}).status_code == 201
+
+    def create(number: int) -> tuple[int, str | None]:
+        response = client.post(URL, headers=app, json={"name": f"race{number}"})
+        return response.status_code, response.json().get("error", {}).get("code")
+
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    newest = select(Application.id).order_by(Application.id.desc()).limit(1)
+    with ThreadPoolExecutor(8) as pool:
+        # Hold the application's row until all eight wait for it. Creates that counted without
+        # locking it first would have counted 19 by then, and all of them would go through.
+        with engine.begin() as holder, engine.connect() as watcher:
+            holder.execute(newest.with_for_update())
+            pending = pool.map(create, range(8))
+            deadline = time.monotonic() + 10
+            while watcher.scalar(waiting) != 8:
+                watcher.rollback()  # activity is only refreshed in a new transaction
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        results = list(pending)
+    assert results.count((201, None)) == 1
+    assert results.count((409, "queue_limit_reached")) == 7
+    assert len(names(client, app)) == 20
+
+
+def test_the_limit_is_configurable_and_per_application(
+    new_app: NewApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TASKFLOW_MAX_QUEUES_PER_APPLICATION", "1")
+    app, other = new_app(), new_app()
+    with TestClient(create_app()) as client:
+        assert client.post(URL, headers=app, json={"name": "first"}).status_code == 201
+        refused = client.post(URL, headers=app, json={"name": "second"})
+        assert refused.status_code == 409
+        assert refused.json() == {
+            "error": {
+                "code": "queue_limit_reached",
+                "message": "An application can have at most 1 queue(s).",
+            }
+        }
+        # A name that is taken is still reported as such.
+        taken = client.post(URL, headers=app, json={"name": "first"})
+        assert (taken.status_code, taken.json()["error"]["code"]) == (409, "conflict")
+        assert client.post(URL, headers=other, json={"name": "first"}).status_code == 201
+        assert names(client, app) == ["first"]
 
 
 def test_another_applications_queue_is_invisible(new_app: NewApp, client: TestClient) -> None:

@@ -6,6 +6,7 @@ x-backend: &backend
   environment:
     TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/taskflow
     TASKFLOW_REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env}@redis:6379/0
+    TASKFLOW_MAX_QUEUES_PER_APPLICATION: ${TASKFLOW_MAX_QUEUES_PER_APPLICATION:-20}
 
 services:
   postgres:
