@@ -20,6 +20,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from taskflow.domain.states import JobStatus
 
+ERROR_TYPE_LENGTH = 200
+ERROR_MESSAGE_LENGTH = 2000
+
 
 class Base(DeclarativeBase):
     metadata = MetaData(
@@ -103,6 +106,7 @@ class Job(Base):
     # Goes up on every claim and never resets, so it tells a worker's own claim from a later one.
     attempt: Mapped[int] = mapped_column(server_default=text("0"))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[Any | None] = mapped_column(JSONB)
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -123,6 +127,10 @@ class JobAttempt(Base):
     worker_id: Mapped[UUID] = mapped_column(ForeignKey("workers.id"))
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # the job's, when claimed
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Both empty if the attempt succeeded.
+    error_type: Mapped[str | None] = mapped_column(String(ERROR_TYPE_LENGTH))
+    error_message: Mapped[str | None] = mapped_column(String(ERROR_MESSAGE_LENGTH))
 
 
 class AuditRecord(Base):
