@@ -112,11 +112,11 @@ Start one from `backend/` with `uv run python -m taskflow.worker`, with `TASKFLO
 - The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
 - If Postgres is unreachable when a job ends, the slot retries until that deadline. Jobs survive an outage of about 10 s.
 - On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. An ID popped meanwhile goes back to Redis.
-- Not done yet: a job stays in `running` if its worker is killed or loses its lease, or if Postgres refuses its result, such as one with a NUL character or `NaN`.
+- Not done yet: a job stays in `running` if its worker is killed or loses its lease.
 
 ## Handlers
 
-A handler is a function registered under the task name that jobs are submitted with. It returns a JSON value.
+A handler is a function registered under the task name that jobs are submitted with. It returns a JSON value of up to 256 KB.
 
 ```python
 from taskflow.worker.tasks import task
@@ -131,9 +131,16 @@ Each slot has one child process (`taskflow/worker/child.py`) that imports the ha
 - The slot asks for work only once its child is ready, so slow imports never use up a lease.
 - The job's timeout counts from when the handler starts. After that the child is killed and replaced, because Python cannot stop a running function.
 - An error in a handler, or a task nobody registered, leaves the child usable.
-- `error_type` is the exception's class name, or one of `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
+- The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, fails the job. Tuples become lists.
+- `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
 - If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
 - Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
+
+## Results
+
+- `GET /api/v1/jobs/{id}` returns `result`, `error_type` and `error_message`. All are null until the job ends. A handler may also return null, so check `status` to see whether a job is done.
+- `GET /api/v1/jobs/{id}/attempts` lists every attempt, oldest first, with its times and error.
+- The job list leaves out payloads and results.
 
 ## Errors
 
