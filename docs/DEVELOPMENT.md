@@ -108,7 +108,11 @@ Start one from `backend/` with `uv run python -m taskflow.worker`, with `TASKFLO
 - A worker serves every queue of every application, and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message. It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
 - Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
-- Not done yet: leases are not renewed, and stopping a worker abandons its running jobs in `running`. The same happens if Postgres is down when a job ends, or refuses its result, such as one with a NUL character or `NaN`.
+- Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.
+- The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
+- If Postgres is unreachable when a job ends, the slot retries until that deadline. Jobs survive an outage of about 10 s.
+- On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. An ID popped meanwhile goes back to Redis.
+- Not done yet: a job stays in `running` if its worker is killed or loses its lease, or if Postgres refuses its result, such as one with a NUL character or `NaN`.
 
 ## Handlers
 

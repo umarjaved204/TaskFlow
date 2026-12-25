@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -21,8 +22,10 @@ HANDLERS = Path(__file__).parents[1] / "handlers"
 
 
 @pytest.fixture
-def log(engine: Engine, redis: Redis, tmp_path: Path) -> Iterator[Path]:
-    """The output of a real worker process, started with no queues or jobs at all."""
+def worker(
+    engine: Engine, redis: Redis, tmp_path: Path
+) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
+    """A real worker process and its output. There are no queues or jobs when it starts."""
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE applications, workers CASCADE"))
     redis.flushdb()
@@ -42,10 +45,15 @@ def log(engine: Engine, redis: Redis, tmp_path: Path) -> Iterator[Path]:
     try:
         eventually(lambda: "Worker started" in path.read_text(), path)
         assert worker.poll() is None
-        yield path
+        yield worker, path
     finally:
         worker.kill()
         worker.wait()
+
+
+@pytest.fixture
+def log(worker: tuple[subprocess.Popen[bytes], Path]) -> Path:
+    return worker[1]
 
 
 def eventually(check: Callable[[], bool], log: Path) -> None:
@@ -151,3 +159,30 @@ def test_a_worker_without_handlers_refuses_to_start() -> None:
     )
     assert worker.returncode == 1
     assert "TASKFLOW_TASK_MODULES" in worker.stderr
+
+
+if sys.platform != "win32":  # where a process cannot be sent SIGTERM
+
+    def test_sigterm_lets_a_job_longer_than_the_real_lease_finish(
+        engine: Engine,
+        redis: Redis,
+        worker: tuple[subprocess.Popen[bytes], Path],
+        queue_id: UUID,
+        add_jobs: AddJobs,
+    ) -> None:
+        process, log = worker
+        [job_id] = add_jobs(engine, queue_id)
+        with engine.begin() as connection:
+            connection.execute(update(Job).values(task="sleep", payload=33))
+        dispatch_batch(engine, redis)
+        eventually(lambda: "Job started" in log.read_text(), log)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(50) == 0, log.read_text()
+        with engine.connect() as connection:
+            job = connection.execute(select(Job.status, Job.result).where(Job.id == UUID(job_id)))
+            assert job.one() == ("completed", "slept")
+        assert [line["message"] for line in lines(log)][-3:] == [
+            "Worker stopping; running jobs may finish",
+            "Job finished",
+            "Worker stopped",
+        ]

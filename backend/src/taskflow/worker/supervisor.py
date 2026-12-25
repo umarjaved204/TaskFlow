@@ -5,29 +5,48 @@ from collections.abc import Sequence
 from threading import Thread
 from uuid import UUID
 
-from redis import Redis
+from redis import Redis, RedisError
 from sqlalchemy import Engine, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from taskflow.db.models import Queue, Worker
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
+from taskflow.worker.lease import Heartbeat
 from taskflow.worker.slot import PAUSE_SECONDS, Slot
 
 logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 5.0
+CHECK_SECONDS = 0.5
 
 
 class Supervisor:
     """A worker process: several slots, each in its own thread, that serve every queue."""
 
-    def __init__(self, engine: Engine, redis: Redis, *, modules: Sequence[str], slots: int) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        heartbeat_engine: Engine,
+        redis: Redis,
+        *,
+        modules: Sequence[str],
+        slots: int,
+    ) -> None:
         self._engine = engine
+        self._heartbeat = Heartbeat(heartbeat_engine)
         self._redis = redis
         self._modules = modules
         self._slots = slots
         self._queue_ids: Sequence[UUID] = ()
+        self._stopping = False
+
+    def stop(self) -> None:
+        """Take no more jobs, and let run() return once the running ones have finished.
+
+        Safe to call from a signal handler, because it takes no lock.
+        """
+        self._stopping = True
 
     def run(self) -> None:
         with self._engine.begin() as connection:
@@ -36,13 +55,26 @@ class Supervisor:
             ).scalar_one()
         with log_context(worker_id=worker_id):
             logger.info("Worker started", extra={"fields": {"slots": self._slots}})
-            for number in range(self._slots):
-                Thread(
-                    target=self._run_slot, args=(worker_id,), name=f"slot-{number}", daemon=True
-                ).start()
-            while True:
-                self._refresh_queues()
-                time.sleep(REFRESH_SECONDS)
+            heartbeat = Thread(target=self._run_heartbeat, args=(worker_id,), daemon=True)
+            heartbeat.start()
+            slots = [
+                Thread(target=self._run_slot, args=(worker_id,), name=f"slot-{number}", daemon=True)
+                for number in range(self._slots)
+            ]
+            for slot in slots:
+                slot.start()
+            refresh_at = 0.0
+            while not self._stopping:
+                if time.monotonic() >= refresh_at:
+                    self._refresh_queues()
+                    refresh_at = time.monotonic() + REFRESH_SECONDS
+                time.sleep(CHECK_SECONDS)
+            logger.info("Worker stopping; running jobs may finish")
+            for slot in slots:
+                slot.join()
+            self._heartbeat.stop()  # only now: until then, running jobs need their leases
+            heartbeat.join(10)  # it may be in the middle of a renewal
+            logger.info("Worker stopped")
 
     def _refresh_queues(self) -> None:
         try:
@@ -51,16 +83,27 @@ class Supervisor:
         except SQLAlchemyError:
             logger.warning("Could not read the queues; using the last list", exc_info=True)
 
+    def _run_heartbeat(self, worker_id: UUID) -> None:
+        with log_context(worker_id=worker_id):
+            self._heartbeat.run()
+
     def _run_slot(self, worker_id: UUID) -> None:
-        slot = Slot(self._engine, self._redis, worker_id, Child(self._modules, worker_id))
+        child = Child(self._modules, worker_id)
+        slot = Slot(
+            self._engine, self._redis, worker_id, child, self._heartbeat, lambda: self._stopping
+        )
         with log_context(worker_id=worker_id):  # a new thread starts without it
-            while True:
+            while not self._stopping:
                 queue_ids = self._queue_ids
                 if not queue_ids:  # Redis refuses a pop without keys
                     time.sleep(PAUSE_SECONDS)
                     continue
                 try:
                     slot.run_next(queue_ids)
+                except RedisError as error:
+                    logger.warning("Redis is not reachable: %s", type(error).__name__)
+                    time.sleep(PAUSE_SECONDS)
                 except Exception:  # a slot that stops would go unnoticed
                     logger.exception("The slot hit an error and carries on")
                     time.sleep(PAUSE_SECONDS)
+        child.kill()

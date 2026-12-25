@@ -18,6 +18,7 @@ from taskflow.domain.states import JobStatus
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.worker import slot as slot_module
 from taskflow.worker.child import Child
+from taskflow.worker.lease import Heartbeat
 from taskflow.worker.slot import Slot
 
 type AddJobs = Callable[..., set[str]]
@@ -29,6 +30,11 @@ def redis() -> Iterator[Redis]:
     redis = connect_redis(Settings(), socket_timeout=ready.POP_SECONDS + 5)
     yield redis
     redis.close()
+
+
+def idle_slot(engine: Engine, redis: Redis, worker_id: UUID) -> Slot:
+    """A slot that only claims jobs. Its child is never started."""
+    return Slot(engine, redis, worker_id, Child([], worker_id), Heartbeat(engine))
 
 
 def dispatch_all(engine: Engine, redis: Redis) -> None:
@@ -64,11 +70,11 @@ def test_eight_slots_run_each_job_once_although_every_id_comes_back(
     claimed: list[str] = []
 
     def run() -> None:
-        slot = Slot(engine, redis, worker_id, Child([], worker_id))
+        slot = idle_slot(engine, redis, worker_id)
         while pops.total() < 1000:
             job = slot.next_job([queue_id])
             if job is not None:
-                claimed.append(str(job.job_id))
+                claimed.append(str(job.claim.job_id))
 
     threads = [Thread(target=run, daemon=True) for _ in range(8)]
     for thread in threads:
@@ -100,9 +106,9 @@ def test_a_busy_queue_cannot_starve_the_others(
         owner = {job: queue for queue in queues for job in add_jobs(engine, queue, 1)}
         owner |= dict.fromkeys(add_jobs(engine, busy, 10), busy)
         dispatch_all(engine, redis)
-        slot = Slot(engine, redis, worker_id, Child([], worker_id))
+        slot = idle_slot(engine, redis, worker_id)
         claims = [slot.next_job(queues) for _ in range(len(owner))]
-        served = [owner[str(job.job_id)] for job in claims if job is not None]
+        served = [owner[str(job.claim.job_id)] for job in claims if job is not None]
         assert len(served) == len(owner)
         assert set(served[:3]) == set(queues)  # one turn each, then only the busy one is left
 
@@ -117,10 +123,10 @@ def test_rotation_survives_queues_coming_and_going(
     first, second, third = sorted(new_queue() for _ in range(3))
     [job_1], [job_2], [job_3] = (add_jobs(engine, queue) for queue in (first, second, third))
     dispatch_all(engine, redis)
-    slot = Slot(engine, redis, worker_id, Child([], worker_id))
+    slot = idle_slot(engine, redis, worker_id)
     # The queue it served last is gone from the second list, and a new one is there.
     served = [slot.next_job(queues) for queues in ([second], [first, third], [first, third])]
-    assert [str(job.job_id) for job in served if job is not None] == [job_2, job_3, job_1]
+    assert [str(job.claim.job_id) for job in served if job is not None] == [job_2, job_3, job_1]
 
 
 def test_a_database_error_puts_the_id_back_in_its_place(
@@ -133,17 +139,17 @@ def test_a_database_error_puts_the_id_back_in_its_place(
     # Nothing listens on port 1.
     broken = create_engine("postgresql+psycopg://u:p@127.0.0.1:1/x")
     started = time.monotonic()
-    assert Slot(broken, redis, worker_id, Child([], worker_id)).next_job([queue_id]) is None
+    assert idle_slot(broken, redis, worker_id).next_job([queue_id]) is None
     assert time.monotonic() - started >= slot_module.PAUSE_SECONDS
     assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before
 
-    assert Slot(engine, redis, worker_id, Child([], worker_id)).next_job([queue_id]) is not None
+    assert idle_slot(engine, redis, worker_id).next_job([queue_id]) is not None
 
 
 def test_an_empty_queue_gives_nothing(
     engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID
 ) -> None:
-    assert Slot(engine, redis, worker_id, Child([], worker_id)).next_job([queue_id]) is None
+    assert idle_slot(engine, redis, worker_id).next_job([queue_id]) is None
 
 
 def test_no_job_is_claimed_until_the_child_is_ready(
@@ -164,7 +170,7 @@ def test_no_job_is_claimed_until_the_child_is_ready(
     child = Child(
         ["slow_import", "sample_handlers"], worker_id
     )  # takes 3 s, longer than the job may run
-    slot = Slot(engine, redis, worker_id, child)
+    slot = Slot(engine, redis, worker_id, child, Heartbeat(engine))
     try:
         assert slot.run_next([queue_id]) is None
         with engine.connect() as connection:
@@ -176,9 +182,28 @@ def test_no_job_is_claimed_until_the_child_is_ready(
             assert time.monotonic() < deadline
             finished = slot.run_next([queue_id])
         job, outcome = finished
+        assert outcome is not None
         assert (job.job_id, outcome.result, outcome.error_type) == (job_id, "slept", None)
         with engine.connect() as connection:
             stored = connection.execute(select(Job.status, Job.result).where(Job.id == job_id))
             assert stored.one() == (JobStatus.COMPLETED, "slept")
     finally:
         child.kill()
+
+
+def test_an_id_popped_as_shutdown_begins_goes_back_to_redis(
+    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    [job_id] = add_jobs(engine, queue_id)
+    dispatch_all(engine, redis)
+    before = redis.zrange(ready.key(queue_id), 0, -1, withscores=True)
+    slot = Slot(
+        engine, redis, worker_id, Child([], worker_id), Heartbeat(engine), is_stopping=lambda: True
+    )
+    assert slot.next_job([queue_id]) is None
+    assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before
+    with engine.connect() as connection:
+        job = connection.execute(select(Job.status, Job.attempt).where(Job.id == UUID(job_id)))
+        assert job.one() == (JobStatus.QUEUED, 0)
+        attempts = select(func.count()).where(JobAttempt.job_id == UUID(job_id))
+        assert connection.scalar(attempts) == 0

@@ -32,6 +32,7 @@ def pid(child: Child) -> int:
     """Run a job, which also proves that the child works."""
     get_ready(child)
     outcome = child.run(job("echo"))
+    assert outcome is not None
     assert outcome.error_type is None
     return int(outcome.result["pid"])
 
@@ -48,6 +49,7 @@ def child(monkeypatch: pytest.MonkeyPatch) -> Iterator[Child]:
 def test_a_handler_gets_its_job_and_the_child_is_reused(child: Child) -> None:
     claim = Claim(uuid4(), 7, "echo", {"text": "é" * 300_000}, 20)  # more than a pipe can buffer
     outcome = child.run(claim)
+    assert outcome is not None
     assert outcome == Outcome(
         {
             "payload": claim.payload,
@@ -89,7 +91,9 @@ def test_a_handler_stuck_in_a_busy_loop_is_killed_on_time(child: Child) -> None:
 def test_a_child_that_dies_is_reported_and_replaced(child: Child) -> None:
     before = pid(child)
     started = time.monotonic()
-    assert child.run(job("die")).error_type == "process_died"
+    outcome = child.run(job("die"))
+    assert outcome is not None
+    assert outcome.error_type == "process_died"
     assert time.monotonic() - started < 5  # it did not wait for the timeout
     assert pid(child) != before
 
@@ -107,6 +111,7 @@ class SlowToArrive:
 def test_the_timeout_counts_from_when_the_handler_starts(child: Child) -> None:
     started = time.monotonic()
     outcome = child.run(job("echo", SlowToArrive(2), timeout=1))
+    assert outcome is not None
     assert outcome.error_type is None
     assert time.monotonic() - started >= 2
 
@@ -117,6 +122,7 @@ def test_a_handler_that_does_not_start_in_time_is_replaced(
     before = pid(child)
     monkeypatch.setattr(child_module, "START_SECONDS", 0.5)
     outcome = child.run(job("echo", SlowToArrive(20)))
+    assert outcome is not None
     assert outcome.error_type == "start_timeout"
     monkeypatch.undo()
     monkeypatch.syspath_prepend(HANDLERS)
@@ -131,7 +137,9 @@ if sys.platform != "win32":  # which cannot freeze a process with a signal
         monkeypatch.setattr(child_module, "START_SECONDS", 1)
         os.kill(pid(child), signal.SIGSTOP)
         started = time.monotonic()
-        assert child.run(job("echo", "x" * 1_000_000)).error_type == "process_died"
+        outcome = child.run(job("echo", "x" * 1_000_000))
+        assert outcome is not None
+        assert outcome.error_type == "process_died"
         assert time.monotonic() - started < 5
 
 

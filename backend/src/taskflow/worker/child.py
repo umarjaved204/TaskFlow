@@ -2,6 +2,7 @@ import json
 import logging
 import multiprocessing
 import os
+import signal
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -24,10 +25,15 @@ _spawn = multiprocessing.get_context("spawn")
 
 READY_SECONDS = 2.0
 START_SECONDS = 10.0
+CHECK_SECONDS = 0.5
 PAUSE_SECONDS = 1.0
 
 _READY = "ready"
 _STARTED = "started"
+
+
+class _LeaseOverError(Exception):
+    pass
 
 
 class Child:
@@ -57,22 +63,30 @@ class Child:
                 time.sleep(PAUSE_SECONDS)
         return self._ready
 
-    def run(self, claim: Claim) -> Outcome:
-        """Run the job. Only call this once wait_until_ready() has returned True."""
+    def run(
+        self, claim: Claim, lease_is_over: Callable[[], bool] = lambda: False
+    ) -> Outcome | None:
+        """Run the job. Only call this once wait_until_ready() has returned True.
+
+        If the lease ends first, the process is killed at once and there is no outcome.
+        """
         job = (claim.task, claim.payload, claim.job_id, claim.attempt)
         try:
             self._guard(lambda: self._pipe.send(job))
-            if not self._pipe.poll(START_SECONDS):
+            if not self._wait(START_SECONDS, lease_is_over):
                 return self._give_up(
                     "start_timeout", f"The handler did not start within {START_SECONDS:g} s."
                 )
             message = self._guard(self._pipe.recv)
             if message == _STARTED:
-                if not self._pipe.poll(claim.timeout_seconds):
+                if not self._wait(claim.timeout_seconds, lease_is_over):
                     return self._give_up(
                         "timeout", f"The handler ran for more than {claim.timeout_seconds} s."
                     )
                 message = self._guard(self._pipe.recv)
+        except _LeaseOverError:
+            self.kill()
+            return None
         except (EOFError, OSError):
             return self._give_up("process_died", "The process running the handler ended.")
         assert isinstance(message, Outcome)  # noqa: S101
@@ -96,6 +110,17 @@ class Child:
         )
         self._process.start()
         theirs.close()  # or the pipe would stay open after the child has died
+
+    def _wait(self, seconds: float, lease_is_over: Callable[[], bool]) -> bool:
+        """Wait for a message. The slot's own thread checks the lease, so nothing can delay that."""
+        deadline = time.monotonic() + seconds
+        while not lease_is_over():
+            left = deadline - time.monotonic()
+            if self._pipe.poll(max(0, min(CHECK_SECONDS, left))):
+                return True
+            if left <= 0:
+                return False
+        raise _LeaseOverError
 
     def _give_up(self, error_type: str, message: str) -> Outcome:
         self.kill()
@@ -125,6 +150,8 @@ def _main(pipe: Connection, modules: Sequence[str], worker_id: UUID) -> None:
     # Not log_context: threads that a handler starts would log without it.
     fields: dict[str, object] = {"worker_id": worker_id}
     configure_logging(fields)
+    # Ctrl+C reaches every process in the terminal, but the worker lets running jobs finish.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     Thread(target=_exit_with_parent, daemon=True).start()
     try:
         for module in modules:

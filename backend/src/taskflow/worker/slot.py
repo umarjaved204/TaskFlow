@@ -1,61 +1,96 @@
 import logging
 import time
 from bisect import bisect_right
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from uuid import UUID
 
 from redis import Redis
 from sqlalchemy import Engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from taskflow.broker import ready
 from taskflow.engine.claim import Claim, claim
 from taskflow.engine.finish import Outcome, finish
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
+from taskflow.worker.lease import Heartbeat, Lease
 
 logger = logging.getLogger(__name__)
 
 PAUSE_SECONDS = 1.0
+RETRY_SECONDS = 1.0
 
 
 class Slot:
     """Runs one job at a time."""
 
-    def __init__(self, engine: Engine, redis: Redis, worker_id: UUID, child: Child) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        redis: Redis,
+        worker_id: UUID,
+        child: Child,
+        heartbeat: Heartbeat,
+        is_stopping: Callable[[], bool] = lambda: False,
+    ) -> None:
         self._engine = engine
         self._redis = redis
         self._worker_id = worker_id
         self._child = child
+        self._heartbeat = heartbeat
+        self._is_stopping = is_stopping
         self._last_queue: UUID | None = None
 
-    def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome] | None:
-        """Wait briefly for a job, run it and record how it ended. None if there was no job."""
+    def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome | None] | None:
+        """Wait briefly for a job, run it and record how it ended. None if there was no job.
+
+        The outcome is None if the lease ended before the handler did.
+        """
         # Before asking for work, so that slow imports never use up a lease.
         if not self._child.wait_until_ready():
             return None
-        job = self.next_job(queue_ids)
-        if job is None:
+        lease = self.next_job(queue_ids)
+        if lease is None:
             return None
-        with log_context(job_id=job.job_id, attempt=job.attempt):
+        job = lease.claim
+        with self._heartbeat.renewing(lease), log_context(job_id=job.job_id, attempt=job.attempt):
             logger.info("Job started", extra={"fields": {"task": job.task}})
-            outcome = self._child.run(job)
-            if finish(self._engine, job, outcome):
+            outcome = self._child.run(job, lease.is_over)
+            if outcome is None:
+                logger.warning("The lease was lost or ran out; the handler was stopped")
+            elif self._finish(lease, outcome):
                 status = "completed" if outcome.error_type is None else "failed"
                 fields = {"status": status, "error_type": outcome.error_type}
                 logger.info("Job finished", extra={"fields": fields})
             else:
-                logger.warning("The job is no longer this attempt's; its outcome was dropped")
+                logger.warning("The outcome was not recorded; this attempt may have lost the job")
         return job, outcome
 
-    def next_job(self, queue_ids: Iterable[UUID]) -> Claim | None:
+    def _finish(self, lease: Lease, outcome: Outcome) -> bool:
+        """Record the outcome. If Postgres is unreachable, keep trying until the lease is over."""
+        while True:
+            try:
+                return finish(self._engine, lease.claim, outcome)
+            except (OperationalError, InterfaceError, PoolTimeoutError) as error:
+                logger.warning("Could not record the outcome: %s", type(error).__name__)
+                if lease.is_over():
+                    return False
+                time.sleep(RETRY_SECONDS)
+
+    def next_job(self, queue_ids: Iterable[UUID]) -> Lease | None:
         """Wait briefly for a job from any of these queues (at least one) and claim it."""
         popped = ready.pop(self._redis, self._rotate(queue_ids))
         if popped is None:
             return None
         self._last_queue = popped.queue_id
+        if self._is_stopping():
+            ready.put_back(self._redis, popped)
+            return None
+        sent_at = time.monotonic()
         try:
-            return claim(self._engine, self._worker_id, popped.job_id)
+            job = claim(self._engine, self._worker_id, popped.job_id)
+            return None if job is None else Lease(job, sent_at)
         except SQLAlchemyError:
             logger.warning(
                 "Claim failed; the job goes back to Redis",
