@@ -33,9 +33,10 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "migrations"]
+files = ["src", "tests", "migrations", "examples"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# tests/e2e starts and stops the workers of the running stack, so it only runs when named.
+testpaths = ["tests/unit", "tests/integration"]
 addopts = "--import-mode=importlib"
 filterwarnings = ["error"]

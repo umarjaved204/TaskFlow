@@ -3,7 +3,7 @@ name: taskflow
 x-backend: &backend
   build: ./backend
   image: taskflow-backend
-  environment:
+  environment: &backend-environment
     TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/taskflow
     TASKFLOW_REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env}@redis:6379/0
     TASKFLOW_MAX_QUEUES_PER_APPLICATION: ${TASKFLOW_MAX_QUEUES_PER_APPLICATION:-20}
@@ -46,7 +46,7 @@ services:
   api:
     <<: *backend
     ports: ["127.0.0.1:8000:8000"]
-    depends_on:
+    depends_on: &backend-depends-on
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
     healthcheck:
@@ -54,6 +54,23 @@ services:
       interval: 5s
       timeout: 10s
       retries: 6
+
+  scheduler:
+    <<: *backend
+    command: ["python", "-m", "taskflow.scheduler"]
+    depends_on: *backend-depends-on
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "taskflow.worker"]
+    environment:
+      <<: *backend-environment
+      PYTHONPATH: /handlers
+      TASKFLOW_TASK_MODULES: example_tasks
+    volumes: ["./backend/examples:/handlers:ro"]
+    depends_on: *backend-depends-on
+    # Running jobs may finish first: the default 5-minute job timeout, and time to store the result.
+    stop_grace_period: 6m
 
 volumes:
   postgres-data:
