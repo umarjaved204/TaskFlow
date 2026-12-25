@@ -34,9 +34,18 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | Compose | Required; Compose refuses to start without them |
 | `TASKFLOW_DATABASE_URL` | Backend | Required |
 | `TASKFLOW_REDIS_URL` | Backend | Required |
+| `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
 | `TASKFLOW_API_THREADS` | API | Request threads and database connections per process; default 20 |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
+
+## Logs
+
+Every process logs one JSON object per line to stderr. To run the API on your machine instead of in Compose, use `uv run python -m taskflow.api` from `backend/`.
+
+- `log_context(...)` in `taskflow.observability.logs` adds fields to every line logged inside its block.
+- Each API response has an `X-Request-ID` header. Search the logs for that value to see everything the request logged.
+- Never log request headers, query strings, job payloads or API keys.
 
 ## Migrations
 
@@ -59,6 +68,6 @@ Agreed when the architecture was approved. Each needs a test.
 
 | Stage | Requirement | Test |
 |---|---|---|
-| 3 | A worker's lease deadline uses a monotonic clock, timed from when the renewal is **sent**, not when the reply arrives. Otherwise a slow reply makes the worker think it owns the job for longer than it does. | A delayed renewal reply does not extend the deadline; the child is killed on time |
+| 2 | A worker's lease deadline uses a monotonic clock, timed from when the renewal is **sent**, not when the reply arrives. Otherwise a slow reply makes the worker think it owns the job for longer than it does. | A delayed renewal reply does not extend the deadline; the child is killed on time |
 | 4 | A slot whose queues are all being skipped sleeps. It never calls `BZPOPMIN` with no keys, which is an error. | With every queue paused, the slot makes no Redis pop and does not spin |
 | 4 | A claim can be refused before the `queued` mark lands, while the job is still `pending`. | The job stays `pending`, is dispatched again later, and runs once |

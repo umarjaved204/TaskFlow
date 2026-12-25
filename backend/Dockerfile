@@ -13,4 +13,5 @@ RUN uv sync --frozen --no-dev
 
 RUN useradd --system taskflow
 USER taskflow
-CMD ["uvicorn", "--factory", "taskflow.api.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
+ENV TASKFLOW_API_HOST=0.0.0.0
+CMD ["python", "-m", "taskflow.api"]

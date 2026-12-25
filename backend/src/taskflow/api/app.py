@@ -7,6 +7,7 @@ from redis import Redis
 from sqlalchemy import create_engine
 
 from taskflow.api import health
+from taskflow.api.request_log import RequestLogMiddleware
 from taskflow.config import Settings
 
 
@@ -18,6 +19,7 @@ def create_app() -> FastAPI:
         max_overflow=0,
         pool_pre_ping=True,
         connect_args={"connect_timeout": 3},
+        hide_parameters=True,  # database errors are logged, and parameters include payloads
     )
     redis = Redis.from_url(
         settings.redis_url.get_secret_value(), socket_connect_timeout=1, socket_timeout=1
@@ -34,5 +36,6 @@ def create_app() -> FastAPI:
     app = FastAPI(title="TaskFlow", version="0.1.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.redis = redis
+    app.add_middleware(RequestLogMiddleware)
     app.include_router(health.router)
     return app
