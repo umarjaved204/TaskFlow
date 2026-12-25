@@ -7,6 +7,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     LargeBinary,
     MetaData,
     String,
@@ -75,6 +76,9 @@ class Job(Base):
         ForeignKeyConstraint(
             ["queue_id", "application_id"], ["queues.id", "queues.application_id"]
         ),
+        # For listing newest first, by application or by queue.
+        Index(None, "application_id", "id"),
+        Index(None, "queue_id", "id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
