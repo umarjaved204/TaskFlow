@@ -1,9 +1,10 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Engine, func, insert
+from sqlalchemy import Engine, func, insert, tuple_, update
 
 from taskflow.db.models import Job, JobAttempt
 from taskflow.domain.states import JobStatus
@@ -46,3 +47,18 @@ def claim(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim | None:
             )
         )
     return Claim(job.id, job.attempt, job.task, job.payload, job.timeout_seconds)
+
+
+def renew(engine: Engine, claims: Sequence[Claim]) -> set[tuple[UUID, int]]:
+    """Restart the leases and return the (job_id, attempt) of those this worker still holds."""
+    with engine.begin() as connection:
+        held = connection.execute(
+            update(Job)
+            .where(
+                Job.status == JobStatus.RUNNING,
+                tuple_(Job.id, Job.attempt).in_([(c.job_id, c.attempt) for c in claims]),
+            )
+            .values(lease_expires_at=func.now() + LEASE)
+            .returning(Job.id, Job.attempt)
+        ).all()
+    return {(job_id, attempt) for job_id, attempt in held}

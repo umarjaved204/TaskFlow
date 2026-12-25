@@ -5,14 +5,24 @@ from sqlalchemy import Engine, create_engine
 
 from taskflow.config import Settings
 
+# A worker must find out quickly that Postgres is gone, while its leases still have time left.
+_WORKER_LIMITS = {
+    "options": "-c statement_timeout=5000",
+    # Drop a connection that is dead for 5 s. Windows ignores part of this.
+    "tcp_user_timeout": 5000,
+    "keepalives_idle": 2,
+    "keepalives_interval": 1,
+    "keepalives_count": 3,
+}
 
-def connect_postgres(settings: Settings, *, pool_size: int) -> Engine:
+
+def connect_postgres(settings: Settings, *, pool_size: int, for_worker: bool = False) -> Engine:
     return create_engine(
         settings.database_url.get_secret_value(),
         pool_size=pool_size,
         max_overflow=0,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": 3},
+        connect_args={"connect_timeout": 3, **(_WORKER_LIMITS if for_worker else {})},
         hide_parameters=True,  # database errors are logged, and parameters include payloads
     )
 
