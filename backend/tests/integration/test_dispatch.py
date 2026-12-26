@@ -3,13 +3,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from threading import Barrier, Thread
 from typing import Any
 from uuid import UUID
 
 import pytest
 from redis import Redis, RedisError
-from sqlalchemy import Engine, create_engine, select
+from sqlalchemy import Engine, create_engine, func, select, update
 
 from taskflow.broker import ready
 from taskflow.config import Settings
@@ -17,8 +18,12 @@ from taskflow.connections import connect_redis
 from taskflow.db.models import Job
 from taskflow.domain.states import JobStatus
 from taskflow.engine import dispatch
+from taskflow.engine.claim import claim
 from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.finish import Outcome, finish
 from taskflow.engine.loop import Loop
+from taskflow.engine.promote import promote_batch
+from taskflow.engine.reconcile import reconcile
 
 type AddJobs = Callable[..., set[str]]
 
@@ -55,9 +60,89 @@ def test_oldest_job_first_scored_by_ready_at(
     assert redis.zscore(ready.key(queue_id), ids[0]) == ready_at.timestamp()
 
 
+@pytest.fixture
+def mixed(engine: Engine, queue_id: UUID, add_jobs: AddJobs) -> list[str]:
+    """Pending jobs of different ages and priorities, in the order they should run."""
+    ids = []
+    for minutes_old, priority in ((10, 0), (0, 9), (8, 0), (3, 4), (0, 1), (0, 0)):
+        [job_id] = add_jobs(engine, queue_id)
+        with engine.begin() as connection:
+            connection.execute(
+                update(Job)
+                .where(Job.id == UUID(job_id))
+                .values(ready_at=Job.created_at - timedelta(minutes=minutes_old), priority=priority)
+            )
+        ids.append(job_id)
+    return ids
+
+
+def test_priority_9_overtakes_jobs_up_to_9_minutes_older(
+    engine: Engine, redis: Redis, queue_id: UUID, mixed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One at a time, so that Postgres has to pick the best one, not only Redis.
+    monkeypatch.setattr(dispatch, "BATCH_SIZE", 1)
+    for number in range(1, len(mixed) + 1):
+        dispatch_batch(engine, redis)
+        assert in_redis(redis, queue_id) == mixed[:number]
+
+
+def test_rebuilding_redis_keeps_the_order(
+    engine: Engine, redis: Redis, queue_id: UUID, mixed: list[str]
+) -> None:
+    dispatch_batch(engine, redis)
+    before = redis.zrange(ready.key(queue_id), 0, -1, withscores=True)
+    redis.delete(ready.key(queue_id))
+    assert reconcile(engine, redis) >= len(mixed)  # other tests leave queued jobs too
+    assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before
+    assert in_redis(redis, queue_id) == mixed
+
+
+def test_a_retried_job_keeps_its_priority(
+    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    [urgent] = add_jobs(engine, queue_id)
+    this_job = update(Job).where(Job.id == UUID(urgent))
+    with engine.begin() as connection:
+        connection.execute(this_job.values(priority=2, max_retries=1))
+    mine = claim(engine, worker_id, UUID(urgent))
+    assert mine is not None
+    assert finish(engine, mine, Outcome(error_type="E")) == "retrying"
+    [older] = add_jobs(engine, queue_id)
+    with engine.begin() as connection:  # skip the backoff, but stay younger than the other job
+        connection.execute(this_job.values(ready_at=func.now()))
+    while promote_batch(engine):
+        pass
+    dispatch_batch(engine, redis)
+    assert in_redis(redis, queue_id) == [urgent, older]
+    with engine.connect() as connection:
+        job = connection.execute(
+            select(Job.priority, Job.ready_at, Job.score).where(Job.id == UUID(urgent))
+        ).one()
+    assert job.priority == 2
+    assert job.score == pytest.approx(job.ready_at.timestamp() - 120, abs=1e-5)
+
+
+def test_a_long_backlog_does_not_hold_up_another_queue(
+    engine: Engine,
+    redis: Redis,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dispatch, "BATCH_SIZE", 10)
+    long, short = new_queue(), new_queue()
+    add_jobs(engine, long, 50)
+    ids = add_jobs(engine, short, 5)  # younger than every job in the other queue
+    dispatch_batch(engine, redis)
+    assert len(in_redis(redis, long)) == 10
+    assert set(in_redis(redis, short)) == ids
+
+
 def test_dying_between_the_push_and_the_commit_loses_nothing(
     engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
 ) -> None:
+    while dispatch_batch(engine, redis):  # jobs left by other tests, or it dies at their queue
+        pass
     ids = add_jobs(engine, queue_id)
     script = """
 import os

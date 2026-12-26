@@ -20,7 +20,7 @@ def reconcile(engine: Engine, redis: Redis) -> int:
     """
     missing = 0
     query = (
-        select(Job.id, Job.queue_id, Job.ready_at)
+        select(Job.id, Job.queue_id, Job.score)
         .where(Job.status == JobStatus.QUEUED)
         .order_by(Job.id)
         .limit(PAGE_SIZE)
@@ -31,7 +31,7 @@ def reconcile(engine: Engine, redis: Redis) -> int:
             jobs = connection.execute(page).all()
         if not jobs:
             break
-        missing += ready.push(redis, [(job.id, job.queue_id, job.ready_at) for job in jobs])
+        missing += ready.push(redis, [(job.id, job.queue_id, job.score) for job in jobs])
         page = query.where(Job.id > jobs[-1].id)
     if missing:
         logger.warning("Put missing job IDs back in Redis", extra={"fields": {"count": missing}})

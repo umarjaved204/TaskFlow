@@ -69,7 +69,9 @@ def test_a_waiting_job_never_runs_after_a_cancel(
     assert answer.json()["status"] == "cancelled"
     assert answer.json()["cancel_requested_at"]
 
-    ready.push(redis, [(job_id, queue_id, database_time(engine))])  # an ID that was left behind
+    ready.push(
+        redis, [(job_id, queue_id, database_time(engine).timestamp())]
+    )  # an ID that was left behind
     promote_batch(engine)
     dispatch_batch(engine, redis)
     reconcile(engine, redis)

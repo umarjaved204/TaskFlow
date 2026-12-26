@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -21,14 +20,14 @@ def key(queue_id: UUID) -> str:
     return f"taskflow:ready:{queue_id}"
 
 
-def push(redis: Redis, jobs: Iterable[tuple[UUID, UUID, datetime]]) -> int:
-    """Add (job ID, queue ID, ready_at) entries, and return how many were not there yet.
+def push(redis: Redis, jobs: Iterable[tuple[UUID, UUID, float]]) -> int:
+    """Add (job ID, queue ID, score) entries, and return how many were not there yet.
 
     Adding the same job again changes nothing.
     """
     scores: defaultdict[UUID, dict[str, float]] = defaultdict(dict)
-    for job_id, queue_id, ready_at in jobs:
-        scores[queue_id][str(job_id)] = ready_at.timestamp()
+    for job_id, queue_id, score in jobs:
+        scores[queue_id][str(job_id)] = score
     with redis.pipeline(transaction=False) as pipeline:
         for queue_id, members in scores.items():
             pipeline.zadd(key(queue_id), members)
