@@ -20,13 +20,17 @@ class FailureReason(StrEnum):
 class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
+    RELEASED = "released"  # its worker shut down; this does not count as a failure
 
 
 TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     # A worker can claim a job before the dispatcher has marked it queued.
     JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING}),
     JobStatus.QUEUED: frozenset({JobStatus.RUNNING}),
-    JobStatus.RUNNING: frozenset({JobStatus.COMPLETED, JobStatus.RETRYING, JobStatus.FAILED}),
+    # Back to pending if its worker shuts down before the job is done.
+    JobStatus.RUNNING: frozenset(
+        {JobStatus.COMPLETED, JobStatus.RETRYING, JobStatus.FAILED, JobStatus.PENDING}
+    ),
     JobStatus.RETRYING: frozenset({JobStatus.PENDING}),
     JobStatus.COMPLETED: frozenset(),
     JobStatus.FAILED: frozenset(),

@@ -14,12 +14,17 @@ from taskflow.engine.transitions import transition
 
 @dataclass(frozen=True)
 class Outcome:
-    """How an attempt ended. It succeeded if error_type is None."""
+    """How an attempt ended. It succeeded if there is no error and it was not released."""
 
     result: Any = None
     error_type: str | None = None
     error_message: str | None = None
     retryable: bool = True  # only matters if there is an error
+    released: bool = False
+
+
+# The worker gave the job up because it is shutting down.
+RELEASED = Outcome(released=True)
 
 
 def finish(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
@@ -66,9 +71,13 @@ def end_attempt(
 
     changes: dict[str, Any] = {"result": outcome.result, "lease_expires_at": None}
     delay = None
-    if outcome.error_type is None:
-        target = JobStatus.COMPLETED
+    if outcome.released:
+        target, ended = JobStatus.PENDING, AttemptOutcome.RELEASED
+        changes["ready_at"] = func.now()
+    elif outcome.error_type is None:
+        target, ended = JobStatus.COMPLETED, AttemptOutcome.COMPLETED
     else:
+        ended = AttemptOutcome.FAILED
         changes["failure_count"] = job.failure_count + 1
         if outcome.retryable:
             delay = retry_delay(
@@ -94,9 +103,7 @@ def end_attempt(
         .where(JobAttempt.job_id == job_id, JobAttempt.attempt == attempt)
         .values(
             finished_at=func.now(),
-            outcome=(
-                AttemptOutcome.COMPLETED if outcome.error_type is None else AttemptOutcome.FAILED
-            ),
+            outcome=ended,
             retry_delay_seconds=delay,
             error_type=_storable(outcome.error_type, ERROR_TYPE_LENGTH),
             error_message=_storable(outcome.error_message, ERROR_MESSAGE_LENGTH),

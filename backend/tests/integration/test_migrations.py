@@ -112,6 +112,13 @@ def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
                     " SELECT application_id, id, 'retrying', '1', 'retrying', 60, 5, 1 FROM queues"
                 )
             )
+            connection.execute(
+                text(
+                    "INSERT INTO job_attempts (job_id, attempt, worker_id, ready_at, outcome)"
+                    " SELECT j.id, 1, w.id, now(), 'released' FROM jobs j, workers w"
+                    " WHERE j.task = 'retrying'"
+                )
+            )
         command.downgrade(config, "0008")
         assert jobs("status") == {
             **{task: (status,) for task, (status, _) in old.items()},
