@@ -12,7 +12,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from taskflow.broker import ready
 from taskflow.domain.states import JobStatus
 from taskflow.engine.claim import Claim, claim
-from taskflow.engine.finish import Outcome, finish
+from taskflow.engine.finish import RELEASED, Outcome, finish
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
 from taskflow.worker.lease import Heartbeat, Lease
@@ -34,6 +34,7 @@ class Slot:
         child: Child,
         heartbeat: Heartbeat,
         is_stopping: Callable[[], bool] = lambda: False,
+        must_release: Callable[[], bool] = lambda: False,
     ) -> None:
         self._engine = engine
         self._redis = redis
@@ -41,6 +42,7 @@ class Slot:
         self._child = child
         self._heartbeat = heartbeat
         self._is_stopping = is_stopping
+        self._must_release = must_release
         self._last_queue: UUID | None = None
 
     def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome | None] | None:
@@ -57,12 +59,15 @@ class Slot:
         job = lease.claim
         with self._heartbeat.renewing(lease), log_context(job_id=job.job_id, attempt=job.attempt):
             logger.info("Job started", extra={"fields": {"task": job.task}})
-            outcome = self._child.run(job, lease.is_over)
+            outcome = self._child.run(job, lambda: lease.is_over() or self._must_release())
+            if outcome is None and not lease.is_over():
+                outcome = RELEASED
             if outcome is None:
                 logger.warning("The lease was lost or ran out; the handler was stopped")
             elif status := self._finish(lease, outcome):
                 fields = {"status": status, "error_type": outcome.error_type}
-                logger.info("Job finished", extra={"fields": fields})
+                message = "Job released" if outcome.released else "Job finished"
+                logger.info(message, extra={"fields": fields})
             else:
                 logger.warning("The outcome was not recorded; this attempt may have lost the job")
         return job, outcome

@@ -40,7 +40,7 @@ def worker(
 
 
 @contextmanager
-def running_worker(path: Path) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
+def running_worker(path: Path, **settings: str) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
     with path.open("wb") as stream:
         worker = subprocess.Popen(
             [sys.executable, "-m", "taskflow.worker"],
@@ -49,6 +49,7 @@ def running_worker(path: Path) -> Iterator[tuple[subprocess.Popen[bytes], Path]]
                 "PYTHONPATH": os.pathsep.join([str(HANDLERS), os.environ.get("PYTHONPATH", "")]),
                 "TASKFLOW_TASK_MODULES": "sample_handlers",
                 "TASKFLOW_WORKER_SLOTS": "2",
+                **settings,
             },
             stdout=stream,
             stderr=stream,
@@ -323,3 +324,25 @@ if sys.platform != "win32":  # where a process cannot be sent SIGTERM
             "Job finished",
             "Worker stopped",
         ]
+
+    def test_sigterm_releases_a_job_that_passes_the_deadline(
+        engine: Engine, redis: Redis, tmp_path: Path, queue_id: UUID, add_jobs: AddJobs
+    ) -> None:
+        [job_id] = add_jobs(engine, queue_id)
+        with engine.begin() as connection:
+            connection.execute(
+                update(Job).where(Job.id == UUID(job_id)).values(task="sleep", payload=60)
+            )
+        dispatch_batch(engine, redis)
+        with running_worker(tmp_path / "w.log", TASKFLOW_SHUTDOWN_SECONDS="2") as (process, log):
+            eventually(lambda: "Job started" in log.read_text(), log)
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(10) == 0, log.read_text()
+            assert [line["message"] for line in lines(log)][-3:] == [
+                "Worker stopping; running jobs may finish",
+                "Job released",
+                "Worker stopped",
+            ]
+        with engine.connect() as connection:
+            query = select(Job.status, Job.failure_count).where(Job.id == UUID(job_id))
+            assert connection.execute(query).one() == ("pending", 0)

@@ -20,6 +20,7 @@ if __name__ == "__main__":
         connect_redis(settings, socket_timeout=POP_SECONDS + 5),
         modules=modules,
         slots=settings.worker_slots,
+        shutdown_seconds=settings.shutdown_seconds,
     )
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, lambda *_: supervisor.stop())

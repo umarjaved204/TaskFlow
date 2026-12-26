@@ -1,4 +1,5 @@
 import logging
+import math
 import socket
 import time
 from collections.abc import Sequence
@@ -32,6 +33,7 @@ class Supervisor:
         *,
         modules: Sequence[str],
         slots: int,
+        shutdown_seconds: float,
     ) -> None:
         self._engine = engine
         self._heartbeat = Heartbeat(heartbeat_engine)
@@ -39,13 +41,18 @@ class Supervisor:
         self._modules = modules
         self._slots = slots
         self._queue_ids: Sequence[UUID] = ()
+        self._shutdown_seconds = shutdown_seconds
+        self._release_at = math.inf
         self._stopping = False
 
     def stop(self) -> None:
         """Take no more jobs, and let run() return once the running ones have finished.
 
+        Those that take longer than shutdown_seconds go back to the queue.
         Safe to call from a signal handler, because it takes no lock.
         """
+        if not self._stopping:  # a second signal does not start the time again
+            self._release_at = time.monotonic() + self._shutdown_seconds
         self._stopping = True
 
     def run(self) -> None:
@@ -90,7 +97,13 @@ class Supervisor:
     def _run_slot(self, worker_id: UUID) -> None:
         child = Child(self._modules, worker_id)
         slot = Slot(
-            self._engine, self._redis, worker_id, child, self._heartbeat, lambda: self._stopping
+            self._engine,
+            self._redis,
+            worker_id,
+            child,
+            self._heartbeat,
+            is_stopping=lambda: self._stopping,
+            must_release=lambda: time.monotonic() >= self._release_at,
         )
         with log_context(worker_id=worker_id):  # a new thread starts without it
             while not self._stopping:

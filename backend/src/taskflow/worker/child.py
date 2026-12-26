@@ -38,7 +38,7 @@ _READY = "ready"
 _STARTED = "started"
 
 
-class _LeaseOverError(Exception):
+class _StoppedError(Exception):
     pass
 
 
@@ -69,28 +69,26 @@ class Child:
                 time.sleep(PAUSE_SECONDS)
         return self._ready
 
-    def run(
-        self, claim: Claim, lease_is_over: Callable[[], bool] = lambda: False
-    ) -> Outcome | None:
+    def run(self, claim: Claim, must_stop: Callable[[], bool] = lambda: False) -> Outcome | None:
         """Run the job. Only call this once wait_until_ready() has returned True.
 
-        If the lease ends first, the process is killed at once and there is no outcome.
+        Once must_stop() is true, the process is killed at once and there is no outcome.
         """
         job = (claim.task, claim.payload, claim.job_id, claim.attempt)
         try:
             self._guard(lambda: self._pipe.send(job))
-            if not self._wait(START_SECONDS, lease_is_over):
+            if not self._wait(START_SECONDS, must_stop):
                 return self._give_up(
                     "start_timeout", f"The handler did not start within {START_SECONDS:g} s."
                 )
             message = self._guard(self._pipe.recv)
             if message == _STARTED:
-                if not self._wait(claim.timeout_seconds, lease_is_over):
+                if not self._wait(claim.timeout_seconds, must_stop):
                     return self._give_up(
                         "timeout", f"The handler ran for more than {claim.timeout_seconds} s."
                     )
                 message = self._guard(self._pipe.recv)
-        except _LeaseOverError:
+        except _StoppedError:
             self.kill()
             return None
         except (EOFError, OSError):
@@ -117,16 +115,16 @@ class Child:
         self._process.start()
         theirs.close()  # or the pipe would stay open after the child has died
 
-    def _wait(self, seconds: float, lease_is_over: Callable[[], bool]) -> bool:
-        """Wait for a message. The slot's own thread checks the lease, so nothing can delay that."""
+    def _wait(self, seconds: float, must_stop: Callable[[], bool]) -> bool:
+        """Wait for a message. The slot's own thread checks must_stop, so nothing can delay that."""
         deadline = time.monotonic() + seconds
-        while not lease_is_over():
+        while not must_stop():
             left = deadline - time.monotonic()
             if self._pipe.poll(max(0, min(CHECK_SECONDS, left))):
                 return True
             if left <= 0:
                 return False
-        raise _LeaseOverError
+        raise _StoppedError
 
     def _give_up(self, error_type: str, message: str) -> Outcome:
         self.kill()

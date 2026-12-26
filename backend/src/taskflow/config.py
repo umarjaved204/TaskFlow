@@ -18,4 +18,6 @@ class Settings(BaseSettings):
     max_queues_per_application: int = Field(default=20, ge=1)
     # Each slot runs one job at a time in a Python process of its own.
     worker_slots: int = Field(default=4, ge=1)
+    # How long a stopping worker lets its jobs run before it gives them back.
+    shutdown_seconds: int = Field(default=330, ge=0)
     task_modules: str = ""  # comma-separated; only workers need it
