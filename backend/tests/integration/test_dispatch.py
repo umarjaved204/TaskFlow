@@ -17,7 +17,8 @@ from taskflow.connections import connect_redis
 from taskflow.db.models import Job
 from taskflow.domain.states import JobStatus
 from taskflow.engine import dispatch
-from taskflow.engine.dispatch import Dispatcher, dispatch_batch
+from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.loop import Loop
 
 type AddJobs = Callable[..., set[str]]
 
@@ -155,7 +156,7 @@ def test_the_sweep_recovers_when_redis_returns(
     port = pool.connection_kwargs["port"]
     pool.connection_kwargs["port"] = 1
     ids = add_jobs(engine, queue_id)
-    dispatcher = Dispatcher(engine, redis, interval=0.05)
+    dispatcher = Loop({"Dispatch": lambda: dispatch_batch(engine, redis)}, interval=0.05)
     thread = Thread(target=dispatcher.run, daemon=True)
     thread.start()
     try:

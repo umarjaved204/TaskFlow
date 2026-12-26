@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from threading import Thread
 
 from anyio import to_thread
@@ -11,14 +12,15 @@ from taskflow.api.request_log import RequestLogMiddleware
 from taskflow.api.v1 import jobs, queues
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
-from taskflow.engine.dispatch import Dispatcher
+from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.loop import Loop
 
 
 def create_app() -> FastAPI:
     settings = Settings()
     engine = connect_postgres(settings, pool_size=settings.api_threads + 1)  # 1 for the dispatcher
     redis = connect_redis(settings)
-    dispatcher = Dispatcher(engine, redis)
+    dispatcher = Loop({"Dispatch": partial(dispatch_batch, engine, redis)})
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
