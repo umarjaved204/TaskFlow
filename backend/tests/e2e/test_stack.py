@@ -1,8 +1,11 @@
-"""Tests of the running Compose stack, over HTTP only. They start and stop its workers."""
+"""Tests of the running Compose stack, over HTTP.
+
+They start, stop, kill and pause its workers, and restart Redis and the scheduler.
+"""
 
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -28,6 +31,25 @@ def docker(*args: str) -> str:
     )
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
+
+
+def log_of(container: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["docker", "logs", container],  # noqa: S607
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        check=True,
+        timeout=30,
+    )
+    return done.stdout
+
+
+def eventually(check: Callable[[], bool], seconds: float = 60) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, f"it did not happen within {seconds:g} seconds"
+        time.sleep(0.2)
 
 
 def start_workers(count: int) -> set[str]:
@@ -69,7 +91,7 @@ def submit(api: Client, task: str, payload: object, **fields: object) -> str:
 
 
 def wait_for(api: Client, job_id: str, *statuses: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 120  # a lost job is only noticed after up to 31 s
     while True:
         job: dict[str, Any] = api.get(f"/jobs/{job_id}").json()
         if job["status"] in statuses:
@@ -142,3 +164,87 @@ def test_a_worker_can_be_stopped_while_it_starts(api: Client) -> None:
         # 143 is the default end by SIGTERM, before the worker has set up its own.
         assert docker("wait", container) in ("0", "143")
         assert time.monotonic() - started < 10
+
+
+def start_job_on_one_of(api: Client, workers: set[str]) -> tuple[str, str, str]:
+    """Start a job of 10 s. Return its ID, the worker that runs it and the other worker."""
+    job_id = submit(api, "sleep", {"seconds": 10})
+    wait_for(api, job_id, "running")
+    eventually(lambda: any(job_id in log_of(worker) for worker in workers))
+    [mine] = [worker for worker in workers if job_id in log_of(worker)]
+    [other] = workers - {mine}
+    return job_id, mine, other
+
+
+def assert_completed_by(api: Client, job_id: str, worker: str) -> dict[str, Any]:
+    """The first attempt was lost, and the second one completed on this worker."""
+    job = wait_for(api, job_id, "completed", "failed")
+    assert job["status"] == "completed", job
+    assert job["result"] == {"slept": 10, "ran_on": worker, "attempt": 2}
+    assert job["failure_count"] == 1
+    attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+    assert [(attempt["outcome"], attempt["error_type"]) for attempt in attempts] == [
+        ("failed", "lease_expired"),
+        ("completed", None),
+    ]
+    return job
+
+
+def test_another_worker_completes_the_job_of_one_that_was_killed(api: Client) -> None:
+    job_id, killed, other = start_job_on_one_of(api, start_workers(2))
+    docker("kill", killed)
+    assert_completed_by(api, job_id, other)
+
+
+def test_a_worker_that_was_paused_cannot_change_a_job_that_ran_elsewhere(api: Client) -> None:
+    job_id, paused, other = start_job_on_one_of(api, start_workers(2))
+    docker("pause", paused)
+    try:
+        before = assert_completed_by(api, job_id, other)
+    finally:
+        docker("unpause", paused)
+    # Its handler may have ended or not by the time it finds out that its lease is over.
+    noticed = ("the handler was stopped", "The outcome was not recorded")
+    eventually(lambda: any(message in log_of(paused) for message in noticed))
+    assert assert_completed_by(api, job_id, other) == before
+
+
+def test_jobs_queued_when_redis_restarts_all_complete(api: Client) -> None:
+    start_workers(1)
+    scheduler = compose("ps", "--quiet", "scheduler")
+    message = "Put missing job IDs back in Redis"
+    repairs = log_of(scheduler).count(message)
+    # One for each of the worker's 4 slots, so that the jobs after them stay in Redis.
+    busy = [submit(api, "sleep", {"seconds": 15}) for _ in range(4)]
+    for job_id in busy:
+        wait_for(api, job_id, "running")
+    waiting = [submit(api, "hello", {"name": "Ada"}) for _ in range(20)]
+    for job_id in waiting:
+        wait_for(api, job_id, "queued")
+    compose("restart", "redis")
+    assert {api.get(f"/jobs/{job_id}").json()["status"] for job_id in waiting} == {"queued"}
+
+    for job_id in busy + waiting:
+        assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
+        attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        assert [attempt["attempt"] for attempt in attempts] == [1]
+    assert log_of(scheduler).count(message) > repairs  # or Redis had kept them
+
+
+def test_compose_restarts_a_scheduler_that_exits(api: Client) -> None:
+    start_workers(1)
+    scheduler = compose("ps", "--quiet", "scheduler")
+
+    def state(field: str) -> str:
+        return docker("inspect", "--format", f"{{{{.{field}}}}}", scheduler)
+
+    restarts, started = int(state("RestartCount")), state("State.StartedAt")
+    # From the inside: Docker does not restart a container that someone stops with "docker kill".
+    # Process 1 is the init process, and the scheduler is its only child.
+    kill = "kill -9 $(cat /proc/1/task/1/children)"
+    compose("exec", "--detach", "scheduler", "sh", "-c", kill)
+    eventually(lambda: int(state("RestartCount")) == restarts + 1)
+    eventually(lambda: state("State.Running") == "true" and state("State.StartedAt") != started)
+    # Only a scheduler makes a failed job run again.
+    job = wait_for(api, submit(api, "flaky", None), "completed", "failed")
+    assert job["status"] == "completed", job

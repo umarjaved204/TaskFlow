@@ -16,7 +16,7 @@ def hello(payload: dict[str, str], job_id: UUID, attempt: int) -> dict[str, Any]
 @task("sleep")
 def sleep(payload: dict[str, float], job_id: UUID, attempt: int) -> dict[str, Any]:
     time.sleep(payload["seconds"])
-    return {"slept": payload["seconds"], "ran_on": socket.gethostname()}
+    return {"slept": payload["seconds"], "ran_on": socket.gethostname(), "attempt": attempt}
 
 
 @task("fail")
