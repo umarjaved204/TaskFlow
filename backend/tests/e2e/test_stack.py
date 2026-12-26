@@ -14,8 +14,12 @@ ROOT = Path(__file__).parents[3]
 
 
 def compose(*args: str) -> str:
+    return docker("compose", *args)
+
+
+def docker(*args: str) -> str:
     done = subprocess.run(  # noqa: S603
-        ["docker", "compose", *args],  # noqa: S607
+        ["docker", *args],  # noqa: S607
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -124,3 +128,17 @@ def test_an_idle_worker_stops_within_seconds(api: Client) -> None:
     started = time.monotonic()
     compose("stop", "worker")
     assert time.monotonic() - started < 10
+
+
+def test_a_worker_can_be_stopped_while_it_starts(api: Client) -> None:
+    compose("rm", "--stop", "--force", "worker")
+    compose("create", "--no-recreate", "worker")
+    container = compose("ps", "--all", "--quiet", "worker")
+    for delay in (0, 0.2, 0.5):
+        docker("start", container)
+        time.sleep(delay)
+        started = time.monotonic()
+        docker("kill", "--signal", "TERM", container)  # quicker than compose stop
+        # 143 is the default end by SIGTERM, before the worker has set up its own.
+        assert docker("wait", container) in ("0", "143")
+        assert time.monotonic() - started < 10

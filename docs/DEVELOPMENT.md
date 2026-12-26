@@ -42,6 +42,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
+| `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
 
@@ -118,7 +119,7 @@ When a lease expires, the scheduler takes the job back. `reap_batch(...)` in `ta
 
 - Every attempt ends in `end_attempt(...)` in `taskflow/engine/finish.py`, whoever ends it. It locks the job and requires it to be `running` with the same `attempt`. If a result and the reaper meet, the first one wins and the other changes nothing.
 - The same check stops a worker that comes back late. It protects TaskFlow's records, not what the handler did elsewhere, so handlers must be safe to repeat.
-- Each job is reaped in its own transaction. If one cannot be, the rest still are.
+- Each job is reaped in its own transaction. If one cannot be, the rest still are. This is slow for hundreds of jobs at once, so the reaper has a thread of its own and due retries do not wait for it.
 - A job that crashes its whole worker also costs the jobs running beside it a failure each.
 - The scheduler limits how long it waits for Postgres, as workers do. Nothing is recovered while no scheduler runs.
 
@@ -152,7 +153,10 @@ To run one outside Compose, use `uv run python -m taskflow.worker` from `backend
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.
 - The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
 - If Postgres is unreachable when a job ends, the slot retries until that deadline. Jobs survive an outage of about 10 s.
-- On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. Compose allows 6 minutes, enough for the default 5-minute timeout; raise `stop_grace_period` if your jobs may run longer. An ID popped meanwhile goes back to Redis.
+- On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. An ID popped meanwhile goes back to Redis.
+- Jobs still running after `TASKFLOW_SHUTDOWN_SECONDS` are released: the handler is killed, the job is `pending` again, and the attempt ends as `released`. This does not count as a failure. The job waits from that moment, so `ready_at` is the time of the release.
+- Compose kills the worker after 6 minutes. If your jobs may run for longer than 5 minutes, raise both `TASKFLOW_SHUTDOWN_SECONDS` and `stop_grace_period`, and keep the second at least 30 s higher. A job that never gets enough time starts again at every restart.
+- Without Compose, start containers with `docker run --init`. Otherwise a stop signal in the first second or so, while Python is starting, is ignored.
 - If a worker is killed or loses its lease, its job is [taken back](#lost-workers) once the lease expires.
 
 ## Handlers

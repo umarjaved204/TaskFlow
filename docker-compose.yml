@@ -3,6 +3,9 @@ name: taskflow
 x-backend: &backend
   build: ./backend
   image: taskflow-backend
+  # Linux ignores SIGTERM for process 1 until Python has set up a handler. With a small init as
+  # process 1, a container can also be stopped while it starts.
+  init: true
   environment: &backend-environment
     TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/taskflow
     TASKFLOW_REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env}@redis:6379/0
@@ -67,9 +70,11 @@ services:
       <<: *backend-environment
       PYTHONPATH: /handlers
       TASKFLOW_TASK_MODULES: example_tasks
+      TASKFLOW_SHUTDOWN_SECONDS: ${TASKFLOW_SHUTDOWN_SECONDS:-330}
     volumes: ["./backend/examples:/handlers:ro"]
     depends_on: *backend-depends-on
-    # Running jobs may finish first: the default 5-minute job timeout, and time to store the result.
+    # Keep this at least 30 s above TASKFLOW_SHUTDOWN_SECONDS, so that the worker can still give
+    # back the jobs that did not finish in time.
     stop_grace_period: 6m
 
 volumes:
