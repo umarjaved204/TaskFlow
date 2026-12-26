@@ -49,8 +49,11 @@ def claim(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim | None:
     return Claim(job.id, job.attempt, job.task, job.payload, job.timeout_seconds)
 
 
-def renew(engine: Engine, claims: Sequence[Claim]) -> set[tuple[UUID, int]]:
-    """Restart the leases and return the (job_id, attempt) of those this worker still holds."""
+def renew(engine: Engine, claims: Sequence[Claim]) -> dict[tuple[UUID, int], bool]:
+    """Restart the leases that this worker still holds.
+
+    Returns the (job_id, attempt) of each, and whether that job has been asked to stop.
+    """
     with engine.begin() as connection:
         held = connection.execute(
             update(Job)
@@ -59,6 +62,6 @@ def renew(engine: Engine, claims: Sequence[Claim]) -> set[tuple[UUID, int]]:
                 tuple_(Job.id, Job.attempt).in_([(c.job_id, c.attempt) for c in claims]),
             )
             .values(lease_expires_at=func.now() + LEASE)
-            .returning(Job.id, Job.attempt)
+            .returning(Job.id, Job.attempt, Job.cancel_requested_at)
         ).all()
-    return {(job_id, attempt) for job_id, attempt in held}
+    return {(job.id, job.attempt): job.cancel_requested_at is not None for job in held}

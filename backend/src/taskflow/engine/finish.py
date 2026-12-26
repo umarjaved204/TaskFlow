@@ -23,7 +23,7 @@ class Outcome:
     released: bool = False
 
 
-# The worker gave the job up because it is shutting down.
+# The worker stopped the handler, because it is shutting down or the job is to be cancelled.
 RELEASED = Outcome(released=True)
 
 
@@ -53,6 +53,7 @@ def end_attempt(
         select(
             Job.failure_count,
             Job.max_retries,
+            Job.cancel_requested_at,
             Queue.retry_initial_delay_seconds,
             Queue.retry_multiplier,
             Queue.retry_max_delay_seconds,
@@ -71,11 +72,13 @@ def end_attempt(
 
     changes: dict[str, Any] = {"result": outcome.result, "lease_expires_at": None}
     delay = None
-    if outcome.released:
+    if outcome.error_type is None and not outcome.released:
+        target, ended = JobStatus.COMPLETED, AttemptOutcome.COMPLETED
+    elif job.cancel_requested_at is not None:  # or the job would run again
+        target, ended = JobStatus.CANCELLED, AttemptOutcome.CANCELLED
+    elif outcome.released:
         target, ended = JobStatus.PENDING, AttemptOutcome.RELEASED
         changes["ready_at"] = func.now()
-    elif outcome.error_type is None:
-        target, ended = JobStatus.COMPLETED, AttemptOutcome.COMPLETED
     else:
         ended = AttemptOutcome.FAILED
         changes["failure_count"] = job.failure_count + 1

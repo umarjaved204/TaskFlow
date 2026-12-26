@@ -24,6 +24,7 @@ class Lease:
     def __init__(self, claim: Claim, sent_at: float) -> None:
         self.claim = claim
         self.lost = False
+        self.cancel_requested = False
         self.extend(sent_at)
 
     def extend(self, sent_at: float) -> None:
@@ -80,7 +81,9 @@ class Heartbeat:
         sent_at = time.monotonic()
         renewed = renew(self._engine, [lease.claim for lease in leases])
         for lease in leases:
-            if (lease.claim.job_id, lease.claim.attempt) in renewed:
-                lease.extend(sent_at)
-            else:
+            cancel_requested = renewed.get((lease.claim.job_id, lease.claim.attempt))
+            if cancel_requested is None:
                 lease.lost = True
+            else:
+                lease.extend(sent_at)
+                lease.cancel_requested = cancel_requested

@@ -19,6 +19,8 @@ from taskflow.worker.lease import Heartbeat, Lease
 
 logger = logging.getLogger(__name__)
 
+_MESSAGES = {JobStatus.PENDING: "Job released", JobStatus.CANCELLED: "Job cancelled"}
+
 PAUSE_SECONDS = 1.0
 RETRY_SECONDS = 1.0
 
@@ -59,15 +61,17 @@ class Slot:
         job = lease.claim
         with self._heartbeat.renewing(lease), log_context(job_id=job.job_id, attempt=job.attempt):
             logger.info("Job started", extra={"fields": {"task": job.task}})
-            outcome = self._child.run(job, lambda: lease.is_over() or self._must_release())
+            outcome = self._child.run(
+                job,
+                lambda: lease.is_over() or lease.cancel_requested or self._must_release(),
+            )
             if outcome is None and not lease.is_over():
-                outcome = RELEASED
+                outcome = RELEASED  # which cancels the job if that was requested
             if outcome is None:
                 logger.warning("The lease was lost or ran out; the handler was stopped")
             elif status := self._finish(lease, outcome):
                 fields = {"status": status, "error_type": outcome.error_type}
-                message = "Job released" if outcome.released else "Job finished"
-                logger.info(message, extra={"fields": fields})
+                logger.info(_MESSAGES.get(status, "Job finished"), extra={"fields": fields})
             else:
                 logger.warning("The outcome was not recorded; this attempt may have lost the job")
         return job, outcome

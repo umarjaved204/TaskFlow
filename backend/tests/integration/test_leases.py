@@ -156,6 +156,38 @@ def test_a_renewal_that_changes_no_row_stops_the_job(
     assert get(engine, next_id).status == "completed"
 
 
+def test_a_cancel_request_stops_the_handler_and_the_slot_carries_on(
+    engine: Engine,
+    slot: Slot,
+    queue_id: UUID,
+    new_job: NewJob,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    job_id = new_job("busy")
+
+    def request() -> None:
+        eventually(lambda: get(engine, job_id).status == "running")
+        with engine.begin() as connection:
+            connection.execute(
+                update(Job).where(Job.id == job_id).values(cancel_requested_at=func.now())
+            )
+
+    other = Thread(target=request)
+    other.start()
+    finished = slot.run_next([queue_id])
+    other.join()
+    assert finished is not None
+    assert finished[1] == RELEASED  # stopped, not left to run into its timeout
+    job = get(engine, job_id)
+    assert (job.status, job.failure_count, job.lease_expires_at) == ("cancelled", 0, None)
+    assert "Job cancelled" in caplog.messages
+
+    next_id = new_job("echo")
+    eventually(lambda: slot.run_next([queue_id]) is not None)
+    assert get(engine, next_id).status == "completed"
+
+
 def test_late_news_about_a_finished_job_does_not_stop_the_next_one(
     engine: Engine,
     slot: Slot,
@@ -166,12 +198,12 @@ def test_late_news_about_a_finished_job_does_not_stop_the_next_one(
     first, second = new_job("sleep", 0.6), new_job("sleep", 2)
     told: list[tuple[set[UUID], str]] = []
 
-    def late_then_normal(engine: Engine, claims: Sequence[Claim]) -> set[tuple[UUID, int]]:
+    def late_then_normal(engine: Engine, claims: Sequence[Claim]) -> dict[tuple[UUID, int], bool]:
         if told:
             return renew(engine, claims)
         eventually(lambda: get(engine, second).status == "running")
         told.append(({c.job_id for c in claims}, get(engine, first).status))
-        return set()
+        return {}
 
     monkeypatch.setattr(lease_module, "renew", late_then_normal)
     outcomes = [slot.run_next([queue_id]) for _ in range(2)]
@@ -192,7 +224,7 @@ def test_the_child_is_killed_on_time_when_the_renewal_thread_is_stuck(
 ) -> None:
     monkeypatch.setattr(lease_module, "HOLD_SECONDS", 2)
     release = Event()
-    monkeypatch.setattr(lease_module, "renew", lambda *_: release.wait(30) and set())
+    monkeypatch.setattr(lease_module, "renew", lambda *_: release.wait(30) and {})
     job_id = new_job("busy")
     started = time.monotonic()
     try:
@@ -212,10 +244,10 @@ def test_a_delayed_renewal_reply_does_not_extend_the_deadline(
     release = Event()
     replies: list[float] = []
 
-    def slow_once(engine: Engine, claims: Sequence[Claim]) -> set[tuple[UUID, int]]:
+    def slow_once(engine: Engine, claims: Sequence[Claim]) -> dict[tuple[UUID, int], bool]:
         if replies:
             release.wait(30)
-            return set()
+            return {}
         renewed = renew(engine, claims)
         time.sleep(1.5)
         replies.append(time.monotonic())

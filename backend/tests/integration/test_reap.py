@@ -113,7 +113,7 @@ def test_a_late_write_changes_nothing(
         assert new.attempt == 2
     before = everything(engine, old.job_id)
     if late == "renewal":
-        assert renew(engine, [old]) == set()
+        assert renew(engine, [old]) == {}
     else:
         outcome = Outcome("late") if late == "result" else Outcome(None, "E", "late")
         assert finish(engine, old, outcome) is None
