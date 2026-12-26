@@ -107,6 +107,8 @@ class Job(Base):
         Index("ix_jobs_running", "lease_expires_at", postgresql_where=text("status = 'running'")),
         # For the scheduler, which goes through all queued jobs to repair Redis.
         Index("ix_jobs_queued", "id", postgresql_where=text("status = 'queued'")),
+        # For listing failed jobs, which are few among many completed ones.
+        Index("ix_jobs_failed", "application_id", "id", postgresql_where=text("status = 'failed'")),
         # Makes sure that a key creates one job per application, however many requests race.
         Index(
             "ix_jobs_idempotency_key",
