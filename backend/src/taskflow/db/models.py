@@ -105,6 +105,8 @@ class Job(Base):
         Index("ix_jobs_retrying", "ready_at", postgresql_where=text("status = 'retrying'")),
         # For the scheduler, which looks for expired leases every second.
         Index("ix_jobs_running", "lease_expires_at", postgresql_where=text("status = 'running'")),
+        # For the scheduler, which goes through all queued jobs to repair Redis.
+        Index("ix_jobs_queued", "id", postgresql_where=text("status = 'queued'")),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
