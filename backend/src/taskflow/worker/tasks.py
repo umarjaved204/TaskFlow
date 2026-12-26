@@ -7,6 +7,12 @@ type Handler = Callable[[Any, UUID, int], object]
 handlers: dict[str, Handler] = {}
 
 
+class NonRetryableError(Exception):
+    """Raise this, or a subclass, from a handler when trying again cannot help. The job fails at
+    once, whatever retries it has left.
+    """
+
+
 def task[H: Handler](name: str) -> Callable[[H], H]:
     """Register a function to run the jobs submitted under this task name.
 

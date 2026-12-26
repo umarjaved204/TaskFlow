@@ -69,6 +69,8 @@ def test_a_handler_gets_its_job_and_the_child_is_reused(child: Child) -> None:
         ("nope", "unknown_task", "No handler for task 'nope'."),
         ("fail", "ValueError", "no such address"),
         ("exit", "SystemExit", "done here"),
+        ("refuse", "NonRetryableError", "never again"),
+        ("refuse_by_subclass", "NoSuchAccountError", "account 7"),
         (
             "return_a_set",
             "invalid_result",
@@ -100,7 +102,8 @@ def test_an_error_is_reported_and_the_child_stays_usable(
     child: Child, task: str, error_type: str, error_message: str
 ) -> None:
     before = pid(child)
-    assert child.run(job(task)) == Outcome(None, error_type, error_message)
+    retryable = error_type in ("unknown_task", "ValueError", "SystemExit")
+    assert child.run(job(task)) == Outcome(None, error_type, error_message, retryable)
     assert pid(child) == before
 
 

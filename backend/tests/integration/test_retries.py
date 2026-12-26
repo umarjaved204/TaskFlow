@@ -1,6 +1,7 @@
 import time
 from collections.abc import Callable, Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -9,11 +10,16 @@ from redis import Redis
 from sqlalchemy import Engine, func, select, update
 
 from taskflow.broker import ready
+from taskflow.config import Settings
+from taskflow.connections import connect_redis
 from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.engine.claim import Claim, claim
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.finish import Outcome, finish
 from taskflow.engine.promote import promote_batch
+from taskflow.worker.child import Child
+from taskflow.worker.lease import Heartbeat
+from taskflow.worker.slot import Slot
 
 type AddJobs = Callable[..., set[str]]
 
@@ -143,3 +149,60 @@ def test_ready_at_is_when_the_retry_was_due(
     assert second.ready_at == due
     waited = second.started_at - second.ready_at
     assert timedelta(0) <= waited < second.started_at - first.finished_at - timedelta(seconds=0.4)
+
+
+@pytest.mark.parametrize("max_retries", [0, 5])
+def test_a_permanent_error_is_final_whatever_retries_are_left(
+    engine: Engine, worker_id: UUID, new_job: Callable[[int], UUID], max_retries: int
+) -> None:
+    job_id = new_job(max_retries)
+    permanent = Outcome(error_type="E", error_message="no", retryable=False)
+    assert finish(engine, claimed(engine, worker_id, job_id), permanent) == "failed"
+    job = job_row(engine, job_id)
+    assert (job.failure_count, job.failure_reason) == (1, "non_retryable")
+    [attempt] = attempts(engine, job_id)
+    assert (attempt.outcome, attempt.retry_delay_seconds) == ("failed", None)
+
+
+def test_which_failures_of_a_real_handler_are_retried(
+    engine: Engine,
+    queue_id: UUID,
+    worker_id: UUID,
+    new_job: Callable[[int], UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(Path(__file__).parents[1] / "handlers")
+    expected = {
+        "fail": ("retrying", None, "ValueError"),
+        "nope": ("retrying", None, "unknown_task"),
+        "die": ("retrying", None, "process_died"),
+        "sleep": ("retrying", None, "timeout"),
+        "refuse": ("failed", "non_retryable", "NonRetryableError"),
+        "refuse_by_subclass": ("failed", "non_retryable", "NoSuchAccountError"),
+        "return_a_set": ("failed", "non_retryable", "invalid_result"),
+        "return_too_much": ("failed", "non_retryable", "result_too_large"),
+    }
+    ids = {task: new_job(5) for task in expected}
+    with engine.begin() as connection:
+        for task, job_id in ids.items():
+            connection.execute(
+                update(Job).where(Job.id == job_id).values(task=task, payload=20, timeout_seconds=1)
+            )
+    child = Child(["sample_handlers"], worker_id)
+    with connect_redis(Settings(), socket_timeout=ready.POP_SECONDS + 5) as redis:
+        while dispatch_batch(engine, redis):
+            pass
+        slot = Slot(engine, redis, worker_id, child, Heartbeat(engine))
+        deadline = time.monotonic() + 45
+        done = 0
+        while done < len(ids):
+            assert time.monotonic() < deadline
+            done += slot.run_next([queue_id]) is not None
+    child.kill()
+
+    found = {}
+    for task, job_id in ids.items():
+        [attempt] = attempts(engine, job_id)
+        job = job_row(engine, job_id)
+        found[task] = (job.status, job.failure_reason, attempt.error_type)
+    assert found == expected

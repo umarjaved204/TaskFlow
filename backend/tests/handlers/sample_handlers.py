@@ -9,7 +9,7 @@ from threading import Thread
 from typing import Any
 from uuid import UUID
 
-from taskflow.worker.tasks import task
+from taskflow.worker.tasks import NonRetryableError, task
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,20 @@ def die(payload: Any, job_id: UUID, attempt: int) -> None:
 @task("fail")
 def fail(payload: str | None, job_id: UUID, attempt: int) -> None:
     raise ValueError(payload or "no such address")
+
+
+class NoSuchAccountError(NonRetryableError):
+    pass
+
+
+@task("refuse")
+def refuse(payload: Any, job_id: UUID, attempt: int) -> None:
+    raise NonRetryableError("never again")
+
+
+@task("refuse_by_subclass")
+def refuse_by_subclass(payload: Any, job_id: UUID, attempt: int) -> None:
+    raise NoSuchAccountError("account 7")
 
 
 @task("fail_oddly")

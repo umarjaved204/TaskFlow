@@ -22,7 +22,7 @@ from taskflow.domain.json_values import (
 from taskflow.engine.claim import Claim
 from taskflow.engine.finish import Outcome
 from taskflow.observability.logs import configure_logging
-from taskflow.worker.tasks import handlers
+from taskflow.worker.tasks import NonRetryableError, handlers
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,11 @@ def _main(pipe: Connection, modules: Sequence[str], worker_id: UUID) -> None:
             result = handler(payload, job_id, attempt)
         except (Exception, SystemExit) as error:
             logger.exception("The handler failed")  # the only place its traceback goes
-            outcome = Outcome(error_type=type(error).__name__, error_message=str(error))
+            outcome = Outcome(
+                error_type=type(error).__name__,
+                error_message=str(error),
+                retryable=not isinstance(error, NonRetryableError),
+            )
         else:
             outcome = _check_result(result)
         del fields["job_id"], fields["attempt"]
@@ -191,7 +195,10 @@ def _main(pipe: Connection, modules: Sequence[str], worker_id: UUID) -> None:
 
 
 def _check_result(result: object) -> Outcome:
-    """Only a result that Postgres can store may complete the job."""
+    """Only a result that Postgres can store may complete the job.
+
+    Others are not retried: the handler has already run, and would most likely return the same.
+    """
     try:
         # Only plain JSON values go back: the parent has not imported the handlers' classes.
         result = json.loads(json.dumps(result))
@@ -199,15 +206,21 @@ def _check_result(result: object) -> Outcome:
         check_size(result)
     except JsonTooLargeError as error:
         return Outcome(
-            error_type="result_too_large", error_message=f"The result is too large: {error}."
+            error_type="result_too_large",
+            error_message=f"The result is too large: {error}.",
+            retryable=False,
         )
     except InvalidJsonError as error:
         return Outcome(
-            error_type="invalid_result", error_message=f"The result cannot be stored: {error}."
+            error_type="invalid_result",
+            error_message=f"The result cannot be stored: {error}.",
+            retryable=False,
         )
     except Exception as error:  # json.dumps runs the result's own code, which can raise anything
         return Outcome(
-            error_type="invalid_result", error_message=f"The result is not JSON: {error}"
+            error_type="invalid_result",
+            error_message=f"The result is not JSON: {error}",
+            retryable=False,
         )
     return Outcome(result=result)
 

@@ -18,6 +18,7 @@ class Outcome:
     result: Any = None
     error_type: str | None = None
     error_message: str | None = None
+    retryable: bool = True  # only matters if there is an error
 
 
 def finish(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
@@ -52,16 +53,21 @@ def finish(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
             target = JobStatus.COMPLETED
         else:
             changes["failure_count"] = job.failure_count + 1
-            delay = retry_delay(
-                job.failure_count + 1,
-                max_retries=job.max_retries,
-                initial_delay=job.retry_initial_delay_seconds,
-                multiplier=job.retry_multiplier,
-                max_delay=job.retry_max_delay_seconds,
-            )
+            if outcome.retryable:
+                delay = retry_delay(
+                    job.failure_count + 1,
+                    max_retries=job.max_retries,
+                    initial_delay=job.retry_initial_delay_seconds,
+                    multiplier=job.retry_multiplier,
+                    max_delay=job.retry_max_delay_seconds,
+                )
             if delay is None:
                 target = JobStatus.FAILED
-                changes["failure_reason"] = FailureReason.RETRIES_EXHAUSTED
+                changes["failure_reason"] = (
+                    FailureReason.RETRIES_EXHAUSTED
+                    if outcome.retryable
+                    else FailureReason.NON_RETRYABLE
+                )
             else:
                 target = JobStatus.RETRYING
                 changes["ready_at"] = func.now() + timedelta(seconds=delay)
