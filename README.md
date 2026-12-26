@@ -2,12 +2,12 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, and failed jobs are retried. But nothing recovers from crashes:
+**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, and jobs of crashed workers run again. Still missing:
 
-- A job stays `running` forever if its worker crashes, and can stay `queued` forever if Redis restarts.
+- A job can stay `queued` forever if Redis restarts, or if a worker crashes just as it takes the job.
 - Submitting the same job twice runs it twice.
 
-Crash recovery comes later in Stage 3.
+Both come later in Stage 3.
 
 | Part | Technology |
 |---|---|

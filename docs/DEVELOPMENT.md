@@ -103,7 +103,15 @@ A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the
 - Known gap: that rotation is per queue, not per application. An application with more queues gets a larger share of the workers.
 - The Redis client used for popping needs a socket timeout longer than `POP_SECONDS`.
 
-Nothing acts on an expired lease until Stage 3.
+## Lost workers
+
+When a lease expires, the scheduler takes the job back. `reap_batch(...)` in `taskflow/engine/reap.py` looks every second and ends the attempt as a failure with the error `lease_expired`, so the job is [retried](#retries) or fails.
+
+- Every attempt ends in `end_attempt(...)` in `taskflow/engine/finish.py`, whoever ends it. It locks the job and requires it to be `running` with the same `attempt`. If a result and the reaper meet, the first one wins and the other changes nothing.
+- The same check stops a worker that comes back late. It protects TaskFlow's records, not what the handler did elsewhere, so handlers must be safe to repeat.
+- Each job is reaped in its own transaction. If one cannot be, the rest still are.
+- A job that crashes its whole worker also costs the jobs running beside it a failure each.
+- The scheduler limits how long it waits for Postgres, as workers do. Nothing is recovered while no scheduler runs.
 
 ## Retries
 
@@ -136,7 +144,7 @@ To run one outside Compose, use `uv run python -m taskflow.worker` from `backend
 - The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
 - If Postgres is unreachable when a job ends, the slot retries until that deadline. Jobs survive an outage of about 10 s.
 - On SIGTERM or Ctrl+C the worker takes no more jobs, lets running ones finish and exits with code 0. That can take as long as the longest job timeout, so allow for it before killing the worker. Compose allows 6 minutes, enough for the default 5-minute timeout; raise `stop_grace_period` if your jobs may run longer. An ID popped meanwhile goes back to Redis.
-- Not done yet: a job stays in `running` if its worker is killed or loses its lease.
+- If a worker is killed or loses its lease, its job is [taken back](#lost-workers) once the lease expires.
 
 ## Handlers
 
@@ -165,7 +173,7 @@ Each slot has one child process (`taskflow/worker/child.py`) that imports the ha
 - The job's timeout counts from when the handler starts. After that the child is killed and replaced, because Python cannot stop a running function.
 - An error in a handler, or a task nobody registered, leaves the child usable.
 - The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, fails the job without a retry. Tuples become lists.
-- `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
+- `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s), `process_died` and `lease_expired` (the [worker was lost](#lost-workers)).
 - If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
 - Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
 

@@ -5,6 +5,8 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -13,10 +15,12 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from redis import Redis
-from sqlalchemy import Engine, select, text, update
+from sqlalchemy import Engine, func, select, text, update
 
-from taskflow.db.models import Job, JobAttempt, Worker
+from taskflow.db.models import Job, JobAttempt, Queue, Worker
 from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.promote import promote_batch
+from taskflow.engine.reap import reap_batch
 
 type AddJobs = Callable[..., set[str]]
 
@@ -31,7 +35,12 @@ def worker(
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE applications, workers CASCADE"))
     redis.flushdb()
-    path = tmp_path / "worker.log"
+    with running_worker(tmp_path / "worker.log") as worker:
+        yield worker
+
+
+@contextmanager
+def running_worker(path: Path) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
     with path.open("wb") as stream:
         worker = subprocess.Popen(
             [sys.executable, "-m", "taskflow.worker"],
@@ -199,6 +208,81 @@ def test_a_failing_job_is_retried_by_real_processes(
         assert waited >= previous.retry_delay_seconds
     ends = [line["status"] for line in lines(log) if line["message"] == "Job finished"]
     assert ends == ["retrying", "retrying", "failed"]
+
+
+def expire_leases(engine: Engine) -> None:
+    """Instead of waiting 30 s. A worker that was still alive would renew them again."""
+    with engine.begin() as connection:
+        connection.execute(update(Job).values(lease_expires_at=func.now() - timedelta(seconds=1)))
+
+
+def test_another_worker_completes_the_job_of_one_that_was_killed(
+    engine: Engine,
+    worker: tuple[subprocess.Popen[bytes], Path],
+    tmp_path: Path,
+    queue_id: UUID,
+    add_jobs: AddJobs,
+) -> None:
+    process, log = worker
+    add_jobs(engine, queue_id)
+    with engine.begin() as connection:
+        connection.execute(update(Queue).values(retry_initial_delay_seconds=1))
+        connection.execute(update(Job).values(task="hang_once", max_retries=1))
+    scheduler = subprocess.Popen([sys.executable, "-m", "taskflow.scheduler"])
+    try:
+        eventually(lambda: "Job started" in log.read_text(), log)
+        process.kill()
+        process.wait(10)
+        with running_worker(tmp_path / "second.log") as (_, second_log):
+            expire_leases(engine)
+
+            def completed() -> bool:
+                with engine.connect() as connection:
+                    return connection.scalar(select(Job.status)) == "completed"
+
+            eventually(completed, second_log)
+    finally:
+        scheduler.terminate()
+        scheduler.wait(10)
+    with engine.connect() as connection:
+        assert connection.execute(select(Job.result, Job.failure_count)).one() == (2, 1)
+        query = select(JobAttempt.__table__).order_by(JobAttempt.attempt)
+        first, second = connection.execute(query).all()
+    assert (first.outcome, first.error_type) == ("failed", "lease_expired")
+    assert second.outcome == "completed"
+    assert first.worker_id != second.worker_id
+
+
+def test_a_job_that_always_kills_its_worker_ends_up_failed(
+    engine: Engine,
+    redis: Redis,
+    worker: tuple[subprocess.Popen[bytes], Path],
+    tmp_path: Path,
+    queue_id: UUID,
+    add_jobs: AddJobs,
+) -> None:
+    add_jobs(engine, queue_id)
+    with engine.begin() as connection:
+        connection.execute(update(Job).values(task="kill_worker", max_retries=1))
+
+    def run_and_die(process: subprocess.Popen[bytes], log: Path) -> None:
+        dispatch_batch(engine, redis)
+        eventually(lambda: process.poll() is not None, log)
+        expire_leases(engine)
+        assert reap_batch(engine) == 1
+
+    run_and_die(*worker)
+    with engine.begin() as connection:
+        assert connection.scalar(select(Job.status)) == "retrying"
+        connection.execute(update(Job).values(ready_at=func.now()))  # skip the backoff
+    assert promote_batch(engine) == 1
+    with running_worker(tmp_path / "second.log") as second:
+        run_and_die(*second)
+    with engine.connect() as connection:
+        job = connection.execute(select(Job.status, Job.failure_count, Job.failure_reason)).one()
+        errors = connection.scalars(select(JobAttempt.error_type)).all()
+    assert job == ("failed", 2, "retries_exhausted")
+    assert errors == ["lease_expired", "lease_expired"]
 
 
 def test_a_worker_without_handlers_refuses_to_start() -> None:

@@ -1,6 +1,7 @@
 """Handlers that the tests run in real child processes."""
 
 import logging
+import multiprocessing
 import os
 import sys
 import time
@@ -37,6 +38,22 @@ def busy(payload: str | None, job_id: UUID, attempt: int) -> None:
 @task("die")
 def die(payload: Any, job_id: UUID, attempt: int) -> None:
     os._exit(3)
+
+
+@task("hang_once")
+def hang_once(payload: Any, job_id: UUID, attempt: int) -> int:
+    if attempt == 1:
+        time.sleep(600)
+    return attempt
+
+
+@task("kill_worker")
+def kill_worker(payload: Any, job_id: UUID, attempt: int) -> None:
+    worker = multiprocessing.parent_process()
+    assert worker is not None
+    assert worker.pid is not None
+    os.kill(worker.pid, 9)  # SIGKILL, a name that Windows does not have
+    time.sleep(600)
 
 
 @task("fail")
