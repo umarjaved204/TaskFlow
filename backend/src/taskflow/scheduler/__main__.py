@@ -1,6 +1,8 @@
 import signal
 import sys
+from collections.abc import Callable
 from functools import partial
+from threading import Thread
 
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
@@ -8,9 +10,18 @@ from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.loop import Loop
 from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
+from taskflow.engine.reconcile import reconcile
 from taskflow.observability.logs import configure_logging
 
 SWEEP_SECONDS = 1.0
+RECONCILE_SECONDS = 30.0
+
+
+def once(task: Callable[[], object]) -> int:
+    """For a task that handles everything in one call, so that a loop does not repeat it."""
+    task()
+    return 0
+
 
 if __name__ == "__main__":
     configure_logging()
@@ -19,13 +30,23 @@ if __name__ == "__main__":
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, lambda *_: sys.exit(0))
     settings = Settings()
-    engine = connect_postgres(settings, pool_size=1, time_limits=True)
+    engine = connect_postgres(settings, pool_size=2, time_limits=True)  # one per loop
+    redis = connect_redis(settings)
+
+    # In a thread of its own, because a long backlog takes a while. Nothing else has to wait for it.
+    reconciler = Loop(
+        {"Reconciling Redis": partial(once, partial(reconcile, engine, redis))},
+        interval=RECONCILE_SECONDS,
+    )
+    reconciler.wake()  # Redis may have lost its data while no scheduler was running
+    Thread(target=reconciler.run, name="reconciler", daemon=True).start()
+
     Loop(
         {
             # First, so that a due retry is dispatched in the same sweep.
             "Promoting retries": partial(promote_batch, engine),
             "Reaping lost jobs": partial(reap_batch, engine),
-            "Dispatch": partial(dispatch_batch, engine, connect_redis(settings)),
+            "Dispatch": partial(dispatch_batch, engine, redis),
         },
         interval=SWEEP_SECONDS,
     ).run()

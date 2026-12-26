@@ -92,6 +92,15 @@ A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:rea
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
 - The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due retries still become `pending` while Redis is down.
 
+## Rebuilding Redis
+
+Redis keeps nothing on disk, and a worker can die just after it pops an ID. Either way a job is `queued` with no ID in Redis. `reconcile(...)` in `taskflow/engine/reconcile.py` repairs this: when the scheduler starts, and every 30 s after that, it pushes the ID of every `queued` job again.
+
+- It does not look for gaps first. An ID that is already there stays as it is, with the same score.
+- A job claimed at that moment can leave an outdated ID behind. A worker pops it, cannot claim the job, and moves on.
+- If any IDs were missing, it logs `Put missing job IDs back in Redis` with their number. A small number now and then is normal: jobs that workers were just claiming.
+- It runs in a thread of its own, so a long backlog does not hold up retries or recovery.
+
 ## Claiming
 
 A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
