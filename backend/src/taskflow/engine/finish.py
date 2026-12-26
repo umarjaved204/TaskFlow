@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import ColumnElement, Connection, Engine, func, select, update
 
 from taskflow.db.models import ERROR_MESSAGE_LENGTH, ERROR_TYPE_LENGTH, Job, JobAttempt, Queue
 from taskflow.domain.retry import retry_delay
@@ -24,69 +25,83 @@ class Outcome:
 def finish(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
     """Record how the attempt ended and return the job's new status.
 
-    Returns None, changing nothing, if the attempt no longer owns the job. The job must be running,
-    and the attempt number rules out a later claim.
+    Returns None, changing nothing, if the attempt no longer owns the job.
     """
     with engine.begin() as connection:
-        job = connection.execute(
-            select(
-                Job.failure_count,
-                Job.max_retries,
-                Queue.retry_initial_delay_seconds,
-                Queue.retry_multiplier,
-                Queue.retry_max_delay_seconds,
-            )
-            .join(Queue, Queue.id == Job.queue_id)
-            .where(
-                Job.id == claim.job_id,
-                Job.attempt == claim.attempt,
-                Job.status == JobStatus.RUNNING,
-            )
-            .with_for_update(of=Job)
-        ).one_or_none()
-        if job is None:
-            return None
+        return end_attempt(connection, claim.job_id, claim.attempt, outcome)
 
-        changes: dict[str, Any] = {"result": outcome.result, "lease_expires_at": None}
-        delay = None
-        if outcome.error_type is None:
-            target = JobStatus.COMPLETED
-        else:
-            changes["failure_count"] = job.failure_count + 1
-            if outcome.retryable:
-                delay = retry_delay(
-                    job.failure_count + 1,
-                    max_retries=job.max_retries,
-                    initial_delay=job.retry_initial_delay_seconds,
-                    multiplier=job.retry_multiplier,
-                    max_delay=job.retry_max_delay_seconds,
-                )
-            if delay is None:
-                target = JobStatus.FAILED
-                changes["failure_reason"] = (
-                    FailureReason.RETRIES_EXHAUSTED
-                    if outcome.retryable
-                    else FailureReason.NON_RETRYABLE
-                )
-            else:
-                target = JobStatus.RETRYING
-                changes["ready_at"] = func.now() + timedelta(seconds=delay)
-        connection.execute(transition(target).where(Job.id == claim.job_id).values(**changes))
-        connection.execute(
-            update(JobAttempt)
-            .where(JobAttempt.job_id == claim.job_id, JobAttempt.attempt == claim.attempt)
-            .values(
-                finished_at=func.now(),
-                outcome=(
-                    AttemptOutcome.COMPLETED
-                    if outcome.error_type is None
-                    else AttemptOutcome.FAILED
-                ),
-                retry_delay_seconds=delay,
-                error_type=_storable(outcome.error_type, ERROR_TYPE_LENGTH),
-                error_message=_storable(outcome.error_message, ERROR_MESSAGE_LENGTH),
-            )
+
+def end_attempt(
+    connection: Connection,
+    job_id: UUID,
+    attempt: int,
+    outcome: Outcome,
+    *conditions: ColumnElement[bool],
+    skip_locked: bool = False,
+) -> JobStatus | None:
+    """End an attempt in the caller's transaction. Every way that one can end comes through here.
+
+    The job must be running, and the attempt number rules out a later claim. Returns None, changing
+    nothing, if either is wrong or if the job does not meet the extra conditions.
+    """
+    job = connection.execute(
+        select(
+            Job.failure_count,
+            Job.max_retries,
+            Queue.retry_initial_delay_seconds,
+            Queue.retry_multiplier,
+            Queue.retry_max_delay_seconds,
         )
+        .join(Queue, Queue.id == Job.queue_id)
+        .where(
+            Job.id == job_id,
+            Job.attempt == attempt,
+            Job.status == JobStatus.RUNNING,
+            *conditions,
+        )
+        .with_for_update(of=Job, skip_locked=skip_locked)
+    ).one_or_none()
+    if job is None:
+        return None
+
+    changes: dict[str, Any] = {"result": outcome.result, "lease_expires_at": None}
+    delay = None
+    if outcome.error_type is None:
+        target = JobStatus.COMPLETED
+    else:
+        changes["failure_count"] = job.failure_count + 1
+        if outcome.retryable:
+            delay = retry_delay(
+                job.failure_count + 1,
+                max_retries=job.max_retries,
+                initial_delay=job.retry_initial_delay_seconds,
+                multiplier=job.retry_multiplier,
+                max_delay=job.retry_max_delay_seconds,
+            )
+        if delay is None:
+            target = JobStatus.FAILED
+            changes["failure_reason"] = (
+                FailureReason.RETRIES_EXHAUSTED
+                if outcome.retryable
+                else FailureReason.NON_RETRYABLE
+            )
+        else:
+            target = JobStatus.RETRYING
+            changes["ready_at"] = func.now() + timedelta(seconds=delay)
+    connection.execute(transition(target).where(Job.id == job_id).values(**changes))
+    connection.execute(
+        update(JobAttempt)
+        .where(JobAttempt.job_id == job_id, JobAttempt.attempt == attempt)
+        .values(
+            finished_at=func.now(),
+            outcome=(
+                AttemptOutcome.COMPLETED if outcome.error_type is None else AttemptOutcome.FAILED
+            ),
+            retry_delay_seconds=delay,
+            error_type=_storable(outcome.error_type, ERROR_TYPE_LENGTH),
+            error_message=_storable(outcome.error_message, ERROR_MESSAGE_LENGTH),
+        )
+    )
     return target
 
 
