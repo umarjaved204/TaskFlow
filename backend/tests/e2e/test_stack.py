@@ -54,8 +54,9 @@ def api() -> Iterator[Client]:
     start_workers(1)
 
 
-def submit(api: Client, task: str, payload: object) -> str:
-    response = api.post("/jobs", json={"queue": "q", "task": task, "payload": payload})
+def submit(api: Client, task: str, payload: object, **fields: object) -> str:
+    body = {"queue": "q", "task": task, "payload": payload, **fields}
+    response = api.post("/jobs", json=body)
     assert response.status_code == 201, response.text
     return str(response.json()["id"])
 
@@ -76,7 +77,7 @@ def test_a_job_runs_in_another_container(api: Client) -> None:
     assert job["status"] == "completed", job
     assert job["result"] == {"greeting": "Hello, Ada!", "ran_on": worker}
 
-    failed = wait_for(api, submit(api, "fail", None), "completed", "failed")
+    failed = wait_for(api, submit(api, "fail", None, max_retries=0), "completed", "failed")
     assert (failed["status"], failed["error_type"]) == ("failed", "ValueError")
 
 

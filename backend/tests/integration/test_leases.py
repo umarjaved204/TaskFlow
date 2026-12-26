@@ -15,6 +15,7 @@ from taskflow.broker import ready
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
 from taskflow.db.models import Job, JobAttempt
+from taskflow.domain.states import JobStatus
 from taskflow.engine import claim as claim_module
 from taskflow.engine.claim import Claim, renew
 from taskflow.engine.dispatch import dispatch_batch
@@ -247,7 +248,7 @@ def test_an_outcome_is_recorded_once_postgres_is_back(
 ) -> None:
     calls: list[int] = []
 
-    def fails_twice(engine: Engine, claim: Claim, outcome: Outcome) -> bool:
+    def fails_twice(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
         calls.append(1)
         return finish(engine, claim, outcome) if len(calls) > 2 else unreachable()
 

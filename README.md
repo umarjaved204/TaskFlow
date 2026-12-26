@@ -2,13 +2,12 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 2 of 6 (core engine). Not safe for real work yet.** Jobs run and their results are stored, but nothing recovers from failures:
+**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, and failed jobs are retried. But nothing recovers from crashes:
 
 - A job stays `running` forever if its worker crashes, and can stay `queued` forever if Redis restarts.
-- A failed job is not retried.
 - Submitting the same job twice runs it twice.
 
-Retries and crash recovery come in Stage 3.
+Crash recovery comes later in Stage 3.
 
 | Part | Technology |
 |---|---|
@@ -61,14 +60,14 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 
 | Request | What it does |
 |---|---|
-| `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300) |
+| `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300) and [retry settings](docs/DEVELOPMENT.md#retries) |
 | `GET /api/v1/queues` | List queues |
 | `GET /api/v1/queues/{name}` | Get one queue |
-| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB) and `timeout_seconds` (1 to 3600) |
+| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600) and `max_retries` (0 to 20) |
 | `GET /api/v1/jobs` | List jobs, newest first. Filter with `queue` and `status`; page with `limit` and `cursor` |
 | `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
 | `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job |
 
-A job is `pending`, `queued`, `running`, `completed` or `failed`. Errors share [one format](docs/DEVELOPMENT.md#errors).
+A job is `pending`, `queued`, `running`, `retrying`, `completed` or `failed`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.

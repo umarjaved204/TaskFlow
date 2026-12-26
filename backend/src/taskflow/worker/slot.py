@@ -10,6 +10,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from taskflow.broker import ready
+from taskflow.domain.states import JobStatus
 from taskflow.engine.claim import Claim, claim
 from taskflow.engine.finish import Outcome, finish
 from taskflow.observability.logs import log_context
@@ -59,15 +60,14 @@ class Slot:
             outcome = self._child.run(job, lease.is_over)
             if outcome is None:
                 logger.warning("The lease was lost or ran out; the handler was stopped")
-            elif self._finish(lease, outcome):
-                status = "completed" if outcome.error_type is None else "failed"
+            elif status := self._finish(lease, outcome):
                 fields = {"status": status, "error_type": outcome.error_type}
                 logger.info("Job finished", extra={"fields": fields})
             else:
                 logger.warning("The outcome was not recorded; this attempt may have lost the job")
         return job, outcome
 
-    def _finish(self, lease: Lease, outcome: Outcome) -> bool:
+    def _finish(self, lease: Lease, outcome: Outcome) -> JobStatus | None:
         """Record the outcome. If Postgres is unreachable, keep trying until the lease is over."""
         while True:
             try:
@@ -75,7 +75,7 @@ class Slot:
             except (OperationalError, InterfaceError, PoolTimeoutError) as error:
                 logger.warning("Could not record the outcome: %s", type(error).__name__)
                 if lease.is_over():
-                    return False
+                    return None
                 time.sleep(RETRY_SECONDS)
 
     def next_job(self, queue_ids: Iterable[UUID]) -> Lease | None:

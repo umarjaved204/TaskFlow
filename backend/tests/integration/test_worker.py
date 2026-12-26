@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -162,7 +163,8 @@ def test_a_traceback_is_logged_but_never_returned(
 ) -> None:
     app = new_app()
     client.post("/api/v1/queues", headers=app, json={"name": "q"})
-    job = client.post("/api/v1/jobs", headers=app, json={"queue": "q", "task": "fail"}).json()
+    body = {"queue": "q", "task": "fail", "max_retries": 0}
+    job = client.post("/api/v1/jobs", headers=app, json=body).json()
     url = f"/api/v1/jobs/{job['id']}"
     eventually(lambda: client.get(url, headers=app).json()["status"] == "failed", log)
     for response in (client.get(url, headers=app), client.get(f"{url}/attempts", headers=app)):
@@ -171,6 +173,32 @@ def test_a_traceback_is_logged_but_never_returned(
         assert "sample_handlers" not in response.text
     [failure] = [line for line in lines(log) if line["message"] == "The handler failed"]
     assert "sample_handlers" in failure["traceback"]
+
+
+def test_a_failing_job_is_retried_by_real_processes(
+    engine: Engine, log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
+) -> None:
+    app = new_app()
+    queue = {"name": "q", "max_retries": 2, "retry_initial_delay_seconds": 1}
+    client.post("/api/v1/queues", headers=app, json=queue)
+    scheduler = subprocess.Popen([sys.executable, "-m", "taskflow.scheduler"])
+    try:
+        body = {"queue": "q", "task": "fail"}
+        job = client.post("/api/v1/jobs", headers=app, json=body).json()
+        url = f"/api/v1/jobs/{job['id']}"
+        eventually(lambda: client.get(url, headers=app).json()["status"] == "failed", log)
+    finally:
+        scheduler.terminate()
+        scheduler.wait(10)
+    with engine.connect() as connection:
+        query = select(JobAttempt.__table__).order_by(JobAttempt.attempt)
+        history = connection.execute(query).all()
+    assert [row.attempt for row in history] == [1, 2, 3]
+    for previous, retry in pairwise(history):  # all times are from the database clock
+        waited = (retry.started_at - previous.finished_at).total_seconds()
+        assert waited >= previous.retry_delay_seconds
+    ends = [line["status"] for line in lines(log) if line["message"] == "Job finished"]
+    assert ends == ["retrying", "retrying", "failed"]
 
 
 def test_a_worker_without_handlers_refuses_to_start() -> None:

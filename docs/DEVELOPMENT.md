@@ -90,6 +90,7 @@ A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:rea
 - The API dispatches from its own thread after each submission, so a request never waits for Redis.
 - The scheduler sweeps every second for anything missed. Compose starts one; running several is safe.
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
+- The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due retries still become `pending` while Redis is down.
 
 ## Claiming
 
@@ -104,6 +105,23 @@ A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the
 
 Nothing acts on an expired lease until Stage 3.
 
+## Retries
+
+A failed attempt is retried until the job has failed more than `max_retries` times. Then the job is `failed`, with the reason `retries_exhausted`. `finish(...)` decides this in one transaction, with the job's row locked.
+
+| Queue setting | Default | Allowed |
+|---|---|---|
+| `max_retries` | 5 | 0 to 20. A job can set its own |
+| `retry_initial_delay_seconds` | 5 | 1 to 3600 |
+| `retry_multiplier` | 2 | 1 to 10 |
+| `retry_max_delay_seconds` | 900 | 1 to 86400 |
+
+- The longest wait is `initial delay × multiplier ^ (failures − 1)`, up to the maximum. The actual wait is random, between half of that and all of it, so jobs that failed together do not all come back together.
+- Until then the job is `retrying`, and `ready_at` is when the retry is due. The scheduler then makes it `pending`, usually within a second.
+- `ready_at` also decides the job's place in the queue, and an attempt's waiting time is `started_at - ready_at`. Neither counts the backoff.
+- `failure_count` is what uses up retries. `attempt` counts claims and never resets.
+- Every error is retried for now, including results that cannot be stored.
+
 ## Workers
 
 Compose starts one worker, with the handlers in `backend/examples`. It mounts that folder instead of building it into the image, so restart the worker after changing a handler. For more workers, use `docker compose up --detach --scale worker=3`.
@@ -111,7 +129,7 @@ Compose starts one worker, with the handlers in `backend/examples`. It mounts th
 To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
 
 - A worker serves every queue of every application, and re-reads the list every 5 s.
-- `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message. It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
+- `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message and [whether to retry](#retries). It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
 - Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.
 - The slot itself stops a job 25 s after the last successful claim or renewal was **sent**, by the monotonic clock, or as soon as a renewal finds the job is no longer its own. This does not depend on the renewal thread or on Postgres.
@@ -136,14 +154,14 @@ Each slot has one child process (`taskflow/worker/child.py`) that imports the ha
 - The slot asks for work only once its child is ready, so slow imports never use up a lease.
 - The job's timeout counts from when the handler starts. After that the child is killed and replaced, because Python cannot stop a running function.
 - An error in a handler, or a task nobody registered, leaves the child usable.
-- The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, fails the job. Tuples become lists.
+- The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, counts as a failure. Tuples become lists.
 - `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
 - If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
 - Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
 
 ## Results
 
-- `GET /api/v1/jobs/{id}` returns `result`, `error_type` and `error_message`. All are null until the job ends. A handler may also return null, so check `status` to see whether a job is done.
+- `GET /api/v1/jobs/{id}` returns `result`, `error_type` and `error_message`. The result is null until the job completes. The error is from the latest attempt, so a job that is `retrying` has one too. A handler may also return null, so check `status` to see whether a job is done.
 - `GET /api/v1/jobs/{id}/attempts` lists every attempt, oldest first, with its times and error.
 - The job list leaves out payloads and results.
 
