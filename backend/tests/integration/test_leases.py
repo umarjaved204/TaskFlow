@@ -283,7 +283,7 @@ def supervisor(engine: Engine, redis: Redis) -> Iterator[tuple[Supervisor, Threa
         connection.execute(text("TRUNCATE applications, workers CASCADE"))
     redis.flushdb()
     slots, heartbeat = (
-        connect_postgres(Settings(), pool_size=size, for_worker=True) for size in (3, 1)
+        connect_postgres(Settings(), pool_size=size, time_limits=True) for size in (3, 1)
     )
     supervisor = Supervisor(slots, heartbeat, redis, modules=["sample_handlers"], slots=2)
     thread = Thread(target=supervisor.run, daemon=True)

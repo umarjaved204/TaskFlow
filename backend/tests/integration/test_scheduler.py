@@ -5,6 +5,7 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from threading import Event, Thread
 from uuid import UUID
 
@@ -59,14 +60,15 @@ def test_a_retry_that_another_scheduler_has_locked_is_skipped(
 
 
 def test_the_scheduler_process_promotes_retries_while_redis_is_down(
-    engine: Engine, queue_id: UUID, add_jobs: AddJobs
+    engine: Engine, queue_id: UUID, add_jobs: AddJobs, tmp_path: Path
 ) -> None:
-    process = subprocess.Popen(
-        [sys.executable, "-m", "taskflow.scheduler"],
-        env={**os.environ, "TASKFLOW_REDIS_URL": "redis://127.0.0.1:1/0"},
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    path = tmp_path / "scheduler.log"  # not a pipe: a full one would block the scheduler
+    with path.open("wb") as stream:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "taskflow.scheduler"],
+            env={**os.environ, "TASKFLOW_REDIS_URL": "redis://127.0.0.1:1/0"},
+            stderr=stream,
+        )
     try:
         for _ in range(2):  # the second one comes after a sweep in which dispatch failed
             job_id = add_retrying(engine, queue_id, add_jobs, -1)
@@ -79,8 +81,8 @@ def test_the_scheduler_process_promotes_retries_while_redis_is_down(
         assert process.poll() is None
     finally:
         process.terminate()
-        _, log = process.communicate(timeout=10)
-    assert log.count("Dispatch failed") == 1
+        process.wait(10)
+    assert path.read_text().count("Dispatch failed") == 1
 
 
 def test_a_failing_task_does_not_stop_the_others(output: io.StringIO) -> None:

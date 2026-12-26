@@ -15,8 +15,8 @@ if __name__ == "__main__":
         sys.exit("Set TASKFLOW_TASK_MODULES to the modules that contain your handlers.")
     supervisor = Supervisor(
         # One connection per slot, and one to read the queues.
-        connect_postgres(settings, pool_size=settings.worker_slots + 1, for_worker=True),
-        connect_postgres(settings, pool_size=1, for_worker=True),
+        connect_postgres(settings, pool_size=settings.worker_slots + 1, time_limits=True),
+        connect_postgres(settings, pool_size=1, time_limits=True),
         connect_redis(settings, socket_timeout=POP_SECONDS + 5),
         modules=modules,
         slots=settings.worker_slots,
