@@ -286,6 +286,55 @@ def test_attempts_are_listed_in_order_and_the_job_shows_the_latest(
     assert client.get(f"{URL}/{job_id}", headers=app).json()["error_message"] == "second"
 
 
+def test_a_job_that_succeeds_on_its_third_attempt_keeps_the_failures_in_its_history(
+    engine: Engine, client: TestClient, app: Headers, worker_id: UUID
+) -> None:
+    submitted = submit(client, app).json()
+    assert (submitted["max_retries"], submitted["failure_count"]) == (5, 0)
+    url = f"{URL}/{submitted['id']}"
+    job_id = UUID(submitted["id"])
+    for outcome in (Outcome(None, "E", "first"), Outcome(None, "E", "second"), Outcome("ok")):
+        with engine.begin() as connection:  # skip the backoff
+            connection.execute(update(Job).where(Job.id == job_id).values(status=JobStatus.QUEUED))
+        claimed = claim(engine, worker_id, job_id)
+        assert claimed is not None
+        finish(engine, claimed, outcome)
+        if outcome.error_type is not None:
+            waiting = client.get(url, headers=app).json()
+            assert ending(waiting) == ("retrying", None, "E", outcome.error_message)
+            assert waiting["failure_reason"] is None
+
+    job = client.get(url, headers=app).json()
+    assert ending(job) == ("completed", "ok", None, None)
+    assert (job["failure_count"], job["failure_reason"]) == (2, None)
+    items = client.get(f"{url}/attempts", headers=app).json()["items"]
+    assert [(item["outcome"], item["error_message"]) for item in items] == [
+        ("failed", "first"),
+        ("failed", "second"),
+        ("completed", None),
+    ]
+    assert 2.5 <= items[0]["retry_delay_seconds"] <= 5 <= items[1]["retry_delay_seconds"] <= 10
+    assert items[2]["retry_delay_seconds"] is None
+
+
+def test_a_failed_job_shows_why_it_is_not_retried(
+    engine: Engine, client: TestClient, app: Headers, worker_id: UUID
+) -> None:
+    for max_retries, retryable in ((0, True), (5, False)):
+        job_id = submit(client, app, max_retries=max_retries).json()["id"]
+        claimed = claim(engine, worker_id, UUID(job_id))
+        assert claimed is not None
+        assert (
+            client.get(f"{URL}/{job_id}/attempts", headers=app).json()["items"][0]["outcome"]
+            is None
+        )
+        finish(engine, claimed, Outcome(None, "E", "no", retryable))
+        reason = "retries_exhausted" if retryable else "non_retryable"
+        assert client.get(f"{URL}/{job_id}", headers=app).json()["failure_reason"] == reason
+        [newest, *_] = client.get(URL, headers=app, params={"status": "failed"}).json()["items"]
+        assert (newest["id"], newest["failure_reason"]) == (job_id, reason)
+
+
 def test_attempts_of_another_applications_job_look_missing(
     client: TestClient, app: Headers, new_app: Callable[[], Headers]
 ) -> None:

@@ -49,7 +49,10 @@ def api() -> Iterator[Client]:
         headers={"Authorization": f"Bearer {key}"},
         timeout=10,
     ) as client:
-        assert client.post("/queues", json={"name": "q"}).status_code == 201
+        assert (
+            client.post("/queues", json={"name": "q", "retry_initial_delay_seconds": 1}).status_code
+            == 201
+        )
         yield client
     start_workers(1)
 
@@ -79,6 +82,15 @@ def test_a_job_runs_in_another_container(api: Client) -> None:
 
     failed = wait_for(api, submit(api, "fail", None, max_retries=0), "completed", "failed")
     assert (failed["status"], failed["error_type"]) == ("failed", "ValueError")
+
+
+def test_a_flaky_job_succeeds_on_its_third_attempt(api: Client) -> None:
+    start_workers(1)
+    job = wait_for(api, submit(api, "flaky", None), "completed", "failed")
+    assert (job["status"], job["result"]) == ("completed", "It worked on attempt 3."), job
+    assert (job["failure_count"], job["error_type"]) == (2, None)
+    attempts = api.get(f"/jobs/{job['id']}/attempts").json()["items"]
+    assert [attempt["outcome"] for attempt in attempts] == ["failed", "failed", "completed"]
 
 
 def test_three_workers_run_300_jobs_once_each(api: Client) -> None:

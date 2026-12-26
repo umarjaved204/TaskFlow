@@ -10,7 +10,7 @@ from taskflow.api.auth import CurrentApplication
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1.queues import NAME_PATTERN
 from taskflow.domain.json_values import check_json
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus
 from taskflow.services import jobs
 
 router = APIRouter(
@@ -53,6 +53,11 @@ class JobSummary(BaseModel):
     task: str
     status: JobStatus
     timeout_seconds: int
+    max_retries: int
+    failure_count: int = Field(description="The job is retried until this passes max_retries")
+    failure_reason: FailureReason | None = Field(
+        description="Why a failed job is not retried; null for any other job"
+    )
     ready_at: datetime
     created_at: datetime
 
@@ -73,6 +78,10 @@ class AttemptOut(BaseModel):
     ready_at: datetime
     started_at: datetime
     finished_at: datetime | None
+    outcome: AttemptOutcome | None = Field(description="Null until the attempt has finished")
+    retry_delay_seconds: float | None = Field(
+        description="How long the job waits before its next attempt; null if it is not retried"
+    )
     error_type: str | None = Field(description="Null if the attempt succeeded or has not finished")
     error_message: str | None
 

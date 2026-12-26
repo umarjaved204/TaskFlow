@@ -66,7 +66,7 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600) and `max_retries` (0 to 20) |
 | `GET /api/v1/jobs` | List jobs, newest first. Filter with `queue` and `status`; page with `limit` and `cursor` |
 | `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
-| `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job |
+| `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job, and how it ended |
 
 A job is `pending`, `queued`, `running`, `retrying`, `completed` or `failed`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 

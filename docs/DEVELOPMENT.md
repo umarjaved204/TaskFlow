@@ -120,7 +120,8 @@ A failed attempt is retried until the job has failed more than `max_retries` tim
 - Until then the job is `retrying`, and `ready_at` is when the retry is due. The scheduler then makes it `pending`, usually within a second.
 - `ready_at` also decides the job's place in the queue, and an attempt's waiting time is `started_at - ready_at`. Neither counts the backoff.
 - `failure_count` is what uses up retries. `attempt` counts claims and never resets.
-- Every error is retried for now, including results that cannot be stored.
+- Timeouts, handler processes that die and unknown tasks are retried too. A newer worker may know the task.
+- Two kinds of failure are final at once, with the reason `non_retryable`: a result that cannot be stored, and a `NonRetryableError` raised by the handler.
 
 ## Workers
 
@@ -149,12 +150,21 @@ def send_email(payload, job_id, attempt):
     return {"sent_to": payload["to"]}
 ```
 
+If trying again cannot help, raise `NonRetryableError` from `taskflow.worker.tasks`, or a subclass of it. The job then fails without using its other retries:
+
+```python
+class NoSuchAccountError(NonRetryableError):
+    pass
+```
+
+Any other exception is [retried](#retries), so a handler can run more than once for the same job.
+
 Each slot has one child process (`taskflow/worker/child.py`) that imports the handler modules once and then runs one job after another.
 
 - The slot asks for work only once its child is ready, so slow imports never use up a lease.
 - The job's timeout counts from when the handler starts. After that the child is killed and replaced, because Python cannot stop a running function.
 - An error in a handler, or a task nobody registered, leaves the child usable.
-- The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, counts as a failure. Tuples become lists.
+- The child checks each result before the job can complete. One that cannot be stored as JSON, such as a set, `NaN` or text with a NUL character, fails the job without a retry. Tuples become lists.
 - `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s) and `process_died`.
 - If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
 - Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
@@ -162,8 +172,9 @@ Each slot has one child process (`taskflow/worker/child.py`) that imports the ha
 ## Results
 
 - `GET /api/v1/jobs/{id}` returns `result`, `error_type` and `error_message`. The result is null until the job completes. The error is from the latest attempt, so a job that is `retrying` has one too. A handler may also return null, so check `status` to see whether a job is done.
-- `GET /api/v1/jobs/{id}/attempts` lists every attempt, oldest first, with its times and error.
-- The job list leaves out payloads and results.
+- `GET /api/v1/jobs/{id}/attempts` lists every attempt, oldest first, with its times, outcome, error and the wait before the next one.
+- Jobs show `failure_count`, `max_retries` and, once failed, a `failure_reason`: `retries_exhausted` or `non_retryable`.
+- The job list leaves out payloads, results and errors.
 
 ## Errors
 

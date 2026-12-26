@@ -20,6 +20,9 @@ _SUMMARY = (
     Job.task,
     Job.status,
     Job.timeout_seconds,
+    Job.max_retries,
+    Job.failure_count,
+    Job.failure_reason,
     Job.ready_at,
     Job.created_at,
 )

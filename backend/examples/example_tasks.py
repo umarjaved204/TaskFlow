@@ -22,3 +22,10 @@ def sleep(payload: dict[str, float], job_id: UUID, attempt: int) -> dict[str, An
 @task("fail")
 def fail(payload: Any, job_id: UUID, attempt: int) -> None:
     raise ValueError("This example always fails.")
+
+
+@task("flaky")
+def flaky(payload: Any, job_id: UUID, attempt: int) -> str:
+    if attempt < 3:
+        raise ConnectionError(f"Attempt {attempt} always fails.")
+    return f"It worked on attempt {attempt}."
