@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, jobs can be cancelled, and they come back after a worker crash or a Redis restart. Failed jobs can be listed and run again.
+**Status: Stage 3 of 6 (reliability) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. It has not been load tested and has had no security review yet; both come in Stage 6.
 
 | Part | Technology |
 |---|---|
@@ -48,6 +48,26 @@ These commands are for a POSIX shell; on Windows, use Git Bash. Compose starts o
    ```
 
 To run more workers: `docker compose up --detach --scale worker=3`. To write your own tasks, see [Handlers](docs/DEVELOPMENT.md#handlers).
+
+## When things go wrong
+
+- **A job fails.** It is tried again after a growing delay, 5 more times by default. Set `max_retries` on the job or its queue to change that. A job that uses up its retries is `failed`. List those with `GET /api/v1/jobs?status=failed`, and run one again with `POST /api/v1/jobs/JOB_ID/retry`.
+- **A worker dies.** Another one runs its jobs again, after about half a minute. **So a job can run more than once.** Write [handlers that are safe to run twice](docs/DEVELOPMENT.md#handlers-that-are-safe-to-run-twice).
+- **You are not sure that a submission arrived.** Send it with an `Idempotency-Key` header, and then you can safely send it again:
+
+  ```sh
+  curl http://127.0.0.1:8000/api/v1/jobs -H "Authorization: Bearer $KEY" \
+    -H "Idempotency-Key: welcome-ada" \
+    --json '{"queue": "emails", "task": "hello", "payload": {"name": "Ada"}}'
+  ```
+
+- **You change your mind.** Cancel the job. If it is running, it stops within about 11 seconds, unless it finishes first:
+
+  ```sh
+  curl -X POST http://127.0.0.1:8000/api/v1/jobs/JOB_ID/cancel -H "Authorization: Bearer $KEY"
+  ```
+
+- **A TaskFlow process stops by itself.** Compose starts it again.
 
 ## API
 

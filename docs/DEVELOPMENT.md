@@ -26,7 +26,7 @@ CI runs the same commands.
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
 
-End-to-end tests use the stack's real database, and stop and scale its workers, leaving one running. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
+End-to-end tests use the stack's real database. They stop, kill and pause its workers, leaving one running, and restart Redis and the scheduler. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
 
 ## Configuration
 
@@ -45,6 +45,15 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
+
+## Restarts
+
+Compose starts a service again if it stops by itself, except the one-off migration. This matters most for the scheduler: without one, lost jobs and due retries wait.
+
+- A container you stop yourself, with `docker compose stop` or `docker kill`, stays stopped.
+- Services that were running come back when Docker itself restarts, for example after a reboot. To prevent that, use `docker compose stop` first.
+- A service that cannot start, such as a worker with a broken handler module, is started again and again, with growing pauses. `docker compose ps` shows it as restarting, and its log shows why.
+- Compose does not restart a process that hangs, only one that exits.
 
 ## Applications and API keys
 
@@ -223,7 +232,7 @@ class NoSuchAccountError(NonRetryableError):
     pass
 ```
 
-Any other exception is [retried](#retries), so a handler can run more than once for the same job.
+Any other exception is [retried](#retries), so make handlers [safe to run twice](#handlers-that-are-safe-to-run-twice).
 
 Each slot has one child process (`taskflow/worker/child.py`) that imports the handler modules once and then runs one job after another.
 
@@ -234,6 +243,24 @@ Each slot has one child process (`taskflow/worker/child.py`) that imports the ha
 - `error_type` is the exception's class name, or one of `invalid_result`, `result_too_large`, `unknown_task`, `timeout`, `start_timeout` (the handler did not start within 10 s), `process_died` and `lease_expired` (the [worker was lost](#lost-workers)).
 - If the worker is killed, its children stop too, even in the middle of a handler. The exception is a handler stuck in C code that never releases Python's global lock.
 - Killing a child does not stop programs its handler started. Handlers cannot use `multiprocessing`; `subprocess` works.
+
+### Handlers that are safe to run twice
+
+A handler can run more than once for the same job: after an error, after a timeout, after a shutdown, and if its worker dies after the work is done but before the result is stored. After a freeze, two attempts can even overlap for a moment. TaskFlow ignores what the old attempt reports, but cannot undo what it did elsewhere. So make a second run harmless:
+
+- **Use `job_id` as the key for outside effects.** It is the same for every attempt, while `attempt` changes. Many payment and email services accept such a key and ignore repeats.
+- **In a database, write the effect and `job_id` in one transaction,** with a unique constraint on `job_id`. The second run finds the row and changes nothing.
+- **Set values instead of changing them.** `balance = 50` can run twice; `balance = balance + 10` cannot.
+- **Write files under a temporary name, then rename them,** so that a killed handler leaves no half-written file.
+
+```python
+@task("charge")
+def charge(payload, job_id, attempt):
+    # payments stands for your provider's client.
+    return payments.charge(payload["amount"], idempotency_key=str(job_id))
+```
+
+A job that is [retried by hand](#failed-jobs) keeps its `job_id` too. A new submission gets a new one.
 
 ## Results
 
