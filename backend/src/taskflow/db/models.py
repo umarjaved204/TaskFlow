@@ -107,6 +107,14 @@ class Job(Base):
         Index("ix_jobs_running", "lease_expires_at", postgresql_where=text("status = 'running'")),
         # For the scheduler, which goes through all queued jobs to repair Redis.
         Index("ix_jobs_queued", "id", postgresql_where=text("status = 'queued'")),
+        # Makes sure that a key creates one job per application, however many requests race.
+        Index(
+            "ix_jobs_idempotency_key",
+            "application_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -127,6 +135,9 @@ class Job(Base):
     )
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[Any | None] = mapped_column(JSONB)
+    # Both empty if the job was submitted without a key.
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
     # When the next or current attempt could start: at submission, or when its retry was due.
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
