@@ -76,6 +76,16 @@ def test_a_job_takes_the_queues_retry_limit_unless_it_has_its_own(
         assert submit(client, app, max_retries=refused).status_code == 422
 
 
+def test_priority_is_0_to_9_and_0_by_default(client: TestClient, app: Headers) -> None:
+    assert submit(client, app).json()["priority"] == 0
+    assert submit(client, app, priority=9).json()["priority"] == 9
+    listed = client.get(URL, headers=app).json()["items"]
+    assert [job["priority"] for job in listed] == [9, 0]
+    for refused in (-1, 10, 1.5, None):
+        assert submit(client, app, priority=refused).status_code == 422
+    assert count(client, app) == 2
+
+
 def test_an_unknown_queue_is_not_found(client: TestClient, app: Headers) -> None:
     response = submit(client, app, queue="nope")
     assert response.status_code == 404

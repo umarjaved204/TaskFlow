@@ -111,13 +111,22 @@ A client that gets no answer to a submission cannot tell whether the job was cre
 
 ## Dispatch
 
-A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, scored by `ready_at`. `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, in one transaction: lock `pending` rows, push their IDs, mark them `queued`, commit.
+A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, ordered by [score](#priorities). `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, up to 500 from each queue at a time, with one transaction per queue: lock the best `pending` rows, push their IDs, mark them `queued`, commit.
 
 - Keep the push before the mark. A crash in between only means the job is pushed again. The other way round, it could be `queued` without ever reaching Redis.
 - The API dispatches from its own thread after each submission, so a request never waits for Redis.
 - The scheduler sweeps every second for anything missed. Compose starts one; running several is safe.
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
 - The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due retries still become `pending` while Redis is down.
+
+## Priorities
+
+A job's `priority` is 0 to 9, and 0 by default. Within a queue, the job with the lowest score runs first: `score = ready_at - priority × 60 seconds`. So each level lets a job overtake jobs that have waited up to a minute longer.
+
+- Low priorities cannot starve. A priority 9 job overtakes only the priority 0 jobs that became ready in the 9 minutes before it.
+- In an older backlog, even priority 9 waits. Give urgent work a queue of its own.
+- Priorities of different queues are not compared.
+- Postgres calculates `score` as a column of `jobs`, so it follows every change to `ready_at` by itself. Never calculate it anywhere else.
 
 ## Rebuilding Redis
 
@@ -162,7 +171,7 @@ A failed attempt is retried until the job has failed more than `max_retries` tim
 
 - The longest wait is `initial delay × multiplier ^ (failures − 1)`, up to the maximum. The actual wait is random, between half of that and all of it, so jobs that failed together do not all come back together.
 - Until then the job is `retrying`, and `ready_at` is when the retry is due. The scheduler then makes it `pending`, usually within a second.
-- `ready_at` also decides the job's place in the queue, and an attempt's waiting time is `started_at - ready_at`. Neither counts the backoff.
+- `ready_at` and the job's [priority](#priorities), which a retry keeps, decide its place in the queue. An attempt's waiting time is `started_at - ready_at`. Neither counts the backoff.
 - `failure_count` is what uses up retries. `attempt` counts claims and never resets. A [retry by hand](#failed-jobs) sets `failure_count` back to 0.
 - Timeouts, handler processes that die and unknown tasks are retried too. A newer worker may know the task.
 - Two kinds of failure are final at once, with the reason `non_retryable`: a result that cannot be stored, and a `NonRetryableError` raised by the handler.

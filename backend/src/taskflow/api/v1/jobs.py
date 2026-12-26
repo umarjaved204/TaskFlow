@@ -45,6 +45,13 @@ class JobSubmit(BaseModel):
     max_retries: int | None = Field(
         default=None, ge=0, le=20, description="Defaults to the queue's setting"
     )
+    priority: int = Field(
+        default=0,
+        ge=0,
+        le=9,
+        description="Each level lets the job overtake jobs of its queue that have waited up to "
+        "60 seconds longer",
+    )
 
 
 class JobSummary(BaseModel):
@@ -54,6 +61,7 @@ class JobSummary(BaseModel):
     queue: str
     task: str
     status: JobStatus
+    priority: int
     timeout_seconds: int
     max_retries: int
     failure_count: int = Field(description="The job is retried until this passes max_retries")
@@ -141,6 +149,7 @@ def submit_job(
             payload=body.payload,
             timeout_seconds=body.timeout_seconds,
             max_retries=body.max_retries,
+            priority=body.priority,
             idempotency_key=idempotency_key,
             request_hash=_hash(body) if idempotency_key is not None else None,
         )

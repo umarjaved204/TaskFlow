@@ -21,6 +21,7 @@ _SUMMARY = (
     Queue.name.label("queue"),
     Job.task,
     Job.status,
+    Job.priority,
     Job.timeout_seconds,
     Job.max_retries,
     Job.failure_count,
@@ -40,6 +41,7 @@ def submit_job(
     payload: object,
     timeout_seconds: int | None,
     max_retries: int | None,
+    priority: int = 0,
     idempotency_key: str | None = None,
     request_hash: bytes | None = None,
 ) -> tuple[JobRow, bool]:
@@ -60,6 +62,7 @@ def submit_job(
             status=JobStatus.PENDING,
             timeout_seconds=timeout_seconds or target.default_timeout_seconds,
             max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
+            priority=priority,
             idempotency_key=idempotency_key,
             request_hash=request_hash,
         )

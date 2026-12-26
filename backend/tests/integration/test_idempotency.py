@@ -57,7 +57,14 @@ def test_a_repeat_returns_the_original_job_in_its_current_state(
 
 @pytest.mark.parametrize(
     "fields",
-    [{"payload": 2}, {"payload": 1.0}, {"task": "u"}, {"max_retries": 0}, {"timeout_seconds": 9}],
+    [
+        {"payload": 2},
+        {"payload": 1.0},
+        {"task": "u"},
+        {"max_retries": 0},
+        {"timeout_seconds": 9},
+        {"priority": 1},
+    ],
     ids=str,
 )
 def test_a_different_body_is_refused(
@@ -76,7 +83,7 @@ def test_reordered_keys_and_spelled_out_defaults_still_match(
     headers = {**app, "Idempotency-Key": "k", "Content-Type": "application/json"}
     bodies = [
         b'{"queue": "q", "task": "t", "payload": {"a": {"x": 1, "y": 2}, "b": [1, 2]}}',
-        b'{"payload":{"b":[1,2],"a":{"y":2,"x":1}},"max_retries":null,"task":"t","queue":"q"}',
+        b'{"payload":{"b":[1,2],"a":{"y":2,"x":1}},"max_retries":null,"priority":0,"task":"t","queue":"q"}',
     ]
     answers = [client.post(URL, headers=headers, content=body) for body in bodies]
     assert [answer.status_code for answer in answers] == [201, 200]
