@@ -272,10 +272,11 @@ def test_the_scheduler_process_puts_missing_ids_back(
         process = subprocess.Popen([sys.executable, "-m", "taskflow.scheduler"], stderr=stream)
     try:
         deadline = time.monotonic() + 20
-        while {job_id for job_id, _ in in_redis(redis, queue_id)} != ids:
+        # It logs just after the push, so do not stop it as soon as the IDs are there.
+        while '"count": 3' not in path.read_text():
             assert time.monotonic() < deadline, path.read_text()
             time.sleep(0.05)
     finally:
         process.terminate()
         process.wait(10)
-    assert '"count": 3' in path.read_text()
+    assert {job_id for job_id, _ in in_redis(redis, queue_id)} == ids
