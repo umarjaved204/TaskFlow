@@ -28,7 +28,8 @@ class AttemptOutcome(StrEnum):
 TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     # A worker can claim a job before the dispatcher has marked it queued.
     JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.CANCELLED}),
-    JobStatus.QUEUED: frozenset({JobStatus.RUNNING, JobStatus.CANCELLED}),
+    # Back to pending if a worker finds that the queue is paused.
+    JobStatus.QUEUED: frozenset({JobStatus.RUNNING, JobStatus.PENDING, JobStatus.CANCELLED}),
     # Back to pending if its worker shuts down before the job is done.
     JobStatus.RUNNING: frozenset(
         {

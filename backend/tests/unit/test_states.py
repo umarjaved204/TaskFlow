@@ -7,6 +7,7 @@ def test_the_allowed_transitions_are_exactly_these() -> None:
         ("pending", "queued"),
         ("pending", "running"),
         ("queued", "running"),
+        ("queued", "pending"),
         ("running", "completed"),
         ("running", "retrying"),
         ("running", "failed"),
@@ -24,6 +25,7 @@ def test_sources_are_the_reverse_of_the_transitions() -> None:
     assert sources(JobStatus.RUNNING) == [JobStatus.PENDING, JobStatus.QUEUED]
     assert sources(JobStatus.COMPLETED) == [JobStatus.RUNNING]
     assert sources(JobStatus.PENDING) == [
+        JobStatus.QUEUED,
         JobStatus.RUNNING,
         JobStatus.RETRYING,
         JobStatus.FAILED,

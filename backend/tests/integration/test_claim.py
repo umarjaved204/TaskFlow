@@ -10,9 +10,9 @@ from redis import Redis
 from sqlalchemy import Engine, func, select, text, update
 
 from taskflow.broker import ready
-from taskflow.db.models import Job, JobAttempt
+from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
-from taskflow.engine.claim import LEASE, Claim, claim
+from taskflow.engine.claim import LEASE, Claim, ClaimRefusedError, claim
 from taskflow.engine.dispatch import dispatch_batch
 
 type AddJobs = Callable[..., set[str]]
@@ -52,6 +52,25 @@ def test_a_job_that_is_not_waiting_cannot_be_claimed(
         connection.execute(update(Job).where(Job.id == job_id).values(status=status))
     assert claim(engine, worker_id, job_id) is None
     assert claim(engine, worker_id, uuid4()) is None
+    assert attempts(engine, job_id) == []
+
+
+@pytest.mark.parametrize("status", JobStatus)
+def test_a_paused_queue_refuses_claims_and_revives_nothing(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, status: JobStatus
+) -> None:
+    job_id = UUID(add_jobs(engine, queue_id).pop())
+    with engine.begin() as connection:
+        connection.execute(update(Job).where(Job.id == job_id).values(status=status))
+        connection.execute(update(Queue).where(Queue.id == queue_id).values(paused_at=func.now()))
+        before = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
+    with pytest.raises(ClaimRefusedError):
+        claim(engine, worker_id, job_id)
+    with engine.connect() as connection:
+        after = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
+    # The place in the queue, the attempt number and the failure count stay as they were.
+    parked = {"status": JobStatus.PENDING} if status is JobStatus.QUEUED else {}
+    assert after._asdict() == {**before._asdict(), **parked}
     assert attempts(engine, job_id) == []
 
 
