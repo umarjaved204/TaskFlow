@@ -3,17 +3,18 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from threading import Lock, Thread
+from typing import Any
 from uuid import UUID
 
 import pytest
 from redis import Redis
-from sqlalchemy import Engine, create_engine, func, select, update
+from sqlalchemy import Engine, create_engine, func, select, text, update
 
 from taskflow.broker import ready
 from taskflow.broker.ready import Popped
 from taskflow.config import Settings
 from taskflow.connections import connect_redis
-from taskflow.db.models import Job, JobAttempt
+from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.worker import slot as slot_module
@@ -127,6 +128,139 @@ def test_rotation_survives_queues_coming_and_going(
     # The queue it served last is gone from the second list, and a new one is there.
     served = [slot.next_job(queues) for queues in ([second], [first, third], [first, third])]
     assert [str(job.claim.job_id) for job in served if job is not None] == [job_2, job_3, job_1]
+
+
+def set_paused(engine: Engine, queue_id: UUID, paused: bool) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            update(Queue)
+            .where(Queue.id == queue_id)
+            .values(paused_at=func.now() if paused else None)
+        )
+
+
+def test_a_job_refused_before_its_queued_mark_lands_runs_once_later(
+    engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch_all(engine, redis)  # jobs left by other tests
+    [job_id] = add_jobs(engine, queue_id)
+    push = ready.push
+    refused: list[object] = []
+    slot = idle_slot(engine, redis, worker_id)
+    popper = Thread(target=lambda: refused.append(slot.next_job([queue_id])))
+
+    def push_then_pause_and_pop(*args: Any) -> int:
+        """The ID is in Redis, and the dispatcher has not marked the job yet."""
+        added = push(*args)
+        set_paused(engine, queue_id, True)
+        popper.start()
+        waiting = text(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        deadline = time.monotonic() + 10
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            while popper.is_alive() and not connection.scalar(waiting):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        return added
+
+    def job() -> tuple[Any, ...]:
+        with engine.connect() as connection:
+            query = select(Job.status, Job.attempt).where(Job.id == UUID(job_id))
+            return tuple(connection.execute(query).one())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ready, "push", push_then_pause_and_pop)
+        assert dispatch_batch(engine, redis) == 1
+    popper.join(10)
+    assert refused == [None]
+    assert job() == (JobStatus.PENDING, 0)  # not queued, because its only ID is gone
+    assert redis.zcard(ready.key(queue_id)) == 0
+
+    set_paused(engine, queue_id, False)
+    dispatch_all(engine, redis)
+    lease = idle_slot(engine, redis, worker_id).next_job([queue_id])
+    assert lease is not None
+    assert str(lease.claim.job_id) == job_id
+    assert job() == (JobStatus.RUNNING, 1)
+    assert redis.zcard(ready.key(queue_id)) == 0
+
+
+def test_with_every_queue_skipped_the_slot_sleeps_and_leaves_redis_alone(
+    engine: Engine,
+    redis: Redis,
+    worker_id: UUID,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queues = [new_queue(), new_queue()]
+    for queue in queues:
+        add_jobs(engine, queue, 5)
+    dispatch_all(engine, redis)
+    for queue in queues:
+        set_paused(engine, queue, True)
+    slot = idle_slot(engine, redis, worker_id)
+    assert [slot.next_job(queues) for _ in queues] == [None, None]  # one refusal each
+
+    def no_pop(*_: object) -> None:
+        raise AssertionError("it asked Redis")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ready, "pop", no_pop)
+        started, cpu = time.monotonic(), time.thread_time()
+        assert slot.next_job(queues) is None
+        assert time.monotonic() - started > 0.5
+        assert time.thread_time() - cpu < 0.1
+    # It tries again after that. A queue that is not skipped is served meanwhile.
+    ready_queue = new_queue()
+    [job_id] = add_jobs(engine, ready_queue)
+    dispatch_all(engine, redis)
+    slot.next_job(queues)
+    lease = slot.next_job([*queues, ready_queue])
+    while lease is None:
+        lease = slot.next_job([*queues, ready_queue])
+    assert str(lease.claim.job_id) == job_id
+
+
+def test_a_paused_queue_with_1000_ids_causes_no_hot_loop(
+    engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+) -> None:
+    add_jobs(engine, queue_id, 1000)
+    dispatch_all(engine, redis)
+    set_paused(engine, queue_id, True)
+    skip_until: dict[UUID, float] = {}
+    deadline = time.monotonic() + 4
+
+    def run() -> None:
+        slot = Slot(
+            engine, redis, worker_id, Child([], worker_id), Heartbeat(engine), skip_until=skip_until
+        )
+        while time.monotonic() < deadline:
+            assert slot.next_job([queue_id]) is None
+
+    threads = [Thread(target=run, daemon=True) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+        assert not thread.is_alive()
+    refusals = 1000 - redis.zcard(ready.key(queue_id))
+    with engine.connect() as connection:
+        query = select(func.count()).where(Job.queue_id == queue_id, Job.status == "pending")
+        assert connection.scalar(query) == refusals  # each refused job was parked
+    # At most one for each slot in every 0.75 s or more: at 0, 0.75, 1.5, 2.25, 3 and 3.75 s.
+    assert 4 <= refusals <= 4 * 6
 
 
 def test_a_database_error_puts_the_id_back_in_its_place(

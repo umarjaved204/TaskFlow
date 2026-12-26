@@ -1,4 +1,5 @@
 import logging
+import random
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
@@ -11,7 +12,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from taskflow.broker import ready
 from taskflow.domain.states import JobStatus
-from taskflow.engine.claim import Claim, claim
+from taskflow.engine.claim import Claim, ClaimRefusedError, claim
 from taskflow.engine.finish import RELEASED, Outcome, finish
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
@@ -23,6 +24,7 @@ _MESSAGES = {JobStatus.PENDING: "Job released", JobStatus.CANCELLED: "Job cancel
 
 PAUSE_SECONDS = 1.0
 RETRY_SECONDS = 1.0
+SKIP_SECONDS = 1.0  # give or take a quarter
 
 
 class Slot:
@@ -37,7 +39,9 @@ class Slot:
         heartbeat: Heartbeat,
         is_stopping: Callable[[], bool] = lambda: False,
         must_release: Callable[[], bool] = lambda: False,
+        skip_until: dict[UUID, float] | None = None,
     ) -> None:
+        """skip_until holds the queues to leave alone for now. The slots of a worker share it."""
         self._engine = engine
         self._redis = redis
         self._worker_id = worker_id
@@ -45,6 +49,7 @@ class Slot:
         self._heartbeat = heartbeat
         self._is_stopping = is_stopping
         self._must_release = must_release
+        self._skip_until = {} if skip_until is None else skip_until
         self._last_queue: UUID | None = None
 
     def run_next(self, queue_ids: Iterable[UUID]) -> tuple[Claim, Outcome | None] | None:
@@ -89,7 +94,13 @@ class Slot:
 
     def next_job(self, queue_ids: Iterable[UUID]) -> Lease | None:
         """Wait briefly for a job from any of these queues (at least one) and claim it."""
-        popped = ready.pop(self._redis, self._rotate(queue_ids))
+        now = time.monotonic()
+        waits = {queue_id: self._skip_until.get(queue_id, now) - now for queue_id in queue_ids}
+        allowed = [queue_id for queue_id, wait in waits.items() if wait <= 0]
+        if not allowed:  # Redis refuses a pop without keys
+            time.sleep(min(waits.values()))
+            return None
+        popped = ready.pop(self._redis, self._rotate(allowed))
         if popped is None:
             return None
         self._last_queue = popped.queue_id
@@ -100,6 +111,11 @@ class Slot:
         try:
             job = claim(self._engine, self._worker_id, popped.job_id)
             return None if job is None else Lease(job, sent_at)
+        except ClaimRefusedError:
+            # Without this, every slot would go through the queue's other IDs as fast as it can.
+            skip_for = SKIP_SECONDS * random.uniform(0.75, 1.25)  # noqa: S311
+            self._skip_until[popped.queue_id] = time.monotonic() + skip_for
+            return None
         except SQLAlchemyError:
             logger.warning(
                 "Claim failed; the job goes back to Redis",

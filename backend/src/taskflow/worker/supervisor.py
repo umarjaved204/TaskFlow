@@ -23,7 +23,7 @@ CHECK_SECONDS = 0.5
 
 
 class Supervisor:
-    """A worker process: several slots, each in its own thread, that serve every queue."""
+    """A worker process: several slots, each in its own thread, for all queues but paused ones."""
 
     def __init__(
         self,
@@ -41,6 +41,7 @@ class Supervisor:
         self._modules = modules
         self._slots = slots
         self._queue_ids: Sequence[UUID] = ()
+        self._skip_until: dict[UUID, float] = {}
         self._shutdown_seconds = shutdown_seconds
         self._release_at = math.inf
         self._stopping = False
@@ -86,7 +87,9 @@ class Supervisor:
     def _refresh_queues(self) -> None:
         try:
             with self._engine.connect() as connection:
-                self._queue_ids = connection.scalars(select(Queue.id)).all()
+                self._queue_ids = connection.scalars(
+                    select(Queue.id).where(Queue.paused_at.is_(None))
+                ).all()
         except SQLAlchemyError:
             logger.warning("Could not read the queues; using the last list", exc_info=True)
 
@@ -104,6 +107,7 @@ class Supervisor:
             self._heartbeat,
             is_stopping=lambda: self._stopping,
             must_release=lambda: time.monotonic() >= self._release_at,
+            skip_until=self._skip_until,
         )
         with log_context(worker_id=worker_id):  # a new thread starts without it
             while not self._stopping:
