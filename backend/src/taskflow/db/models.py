@@ -88,6 +88,7 @@ class Queue(Base):
     retry_initial_delay_seconds: Mapped[int]
     retry_multiplier: Mapped[float]
     retry_max_delay_seconds: Mapped[int]
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

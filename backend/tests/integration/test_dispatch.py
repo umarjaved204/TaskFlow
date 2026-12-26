@@ -15,7 +15,7 @@ from sqlalchemy import Engine, create_engine, func, select, update
 from taskflow.broker import ready
 from taskflow.config import Settings
 from taskflow.connections import connect_redis
-from taskflow.db.models import Job
+from taskflow.db.models import Job, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine import dispatch
 from taskflow.engine.claim import claim
@@ -136,6 +136,27 @@ def test_a_long_backlog_does_not_hold_up_another_queue(
     dispatch_batch(engine, redis)
     assert len(in_redis(redis, long)) == 10
     assert set(in_redis(redis, short)) == ids
+
+
+def test_a_paused_queue_is_passed_over(
+    engine: Engine,
+    redis: Redis,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+) -> None:
+    paused, other = new_queue(), new_queue()
+    waiting, ids = add_jobs(engine, paused), add_jobs(engine, other)
+    this_queue = update(Queue).where(Queue.id == paused)
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(paused_at=func.now()))
+    while dispatch_batch(engine, redis):  # ends, although jobs are still pending
+        pass
+    assert (set(in_redis(redis, paused)), set(in_redis(redis, other))) == (set(), ids)
+    assert statuses(engine, paused) == [JobStatus.PENDING]
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(paused_at=None))
+    dispatch_batch(engine, redis)
+    assert set(in_redis(redis, paused)) == waiting
 
 
 def test_dying_between_the_push_and_the_commit_loses_nothing(

@@ -12,12 +12,16 @@ BATCH_SIZE = 500  # per queue
 
 
 def dispatch_batch(engine: Engine, redis: Redis) -> int:
-    """Dispatch one batch from every queue that has pending jobs, and return how many there were."""
+    """Dispatch one batch from every queue that has pending jobs and is not paused.
+
+    Returns how many jobs there were.
+    """
     redis.ping()  # fail here, before locking any rows
     with engine.connect() as connection:
         queue_ids = connection.scalars(
             select(Queue.id).where(
-                exists().where(Job.queue_id == Queue.id, Job.status == JobStatus.PENDING)
+                Queue.paused_at.is_(None),
+                exists().where(Job.queue_id == Queue.id, Job.status == JobStatus.PENDING),
             )
         ).all()
     return sum(_dispatch_queue(engine, redis, queue_id) for queue_id in queue_ids)
