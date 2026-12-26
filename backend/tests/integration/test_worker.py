@@ -217,6 +217,21 @@ def expire_leases(engine: Engine) -> None:
         connection.execute(update(Job).values(lease_expires_at=func.now() - timedelta(seconds=1)))
 
 
+def test_a_handler_stuck_in_a_loop_is_stopped_soon_after_a_cancel(
+    log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
+) -> None:
+    app = new_app()
+    client.post("/api/v1/queues", headers=app, json={"name": "q"})
+    job = client.post("/api/v1/jobs", headers=app, json={"queue": "q", "task": "busy"}).json()
+    url = f"/api/v1/jobs/{job['id']}"
+    eventually(lambda: client.get(url, headers=app).json()["status"] == "running", log)
+    started = time.monotonic()
+    assert client.post(f"{url}/cancel", headers=app).status_code == 202
+    eventually(lambda: client.get(url, headers=app).json()["status"] == "cancelled", log)
+    assert time.monotonic() - started < 12  # leases are renewed every 10 s
+    assert lines(log)[-1]["message"] == "Job cancelled"
+
+
 def test_another_worker_completes_the_job_of_one_that_was_killed(
     engine: Engine,
     worker: tuple[subprocess.Popen[bytes], Path],

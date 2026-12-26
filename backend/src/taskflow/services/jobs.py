@@ -2,14 +2,15 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, and_, select
+from sqlalchemy import Row, and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
-from taskflow.services.errors import IdempotencyKeyReusedError, NotFoundError
+from taskflow.engine.transitions import transition
+from taskflow.services.errors import ConflictError, IdempotencyKeyReusedError, NotFoundError
 from taskflow.services.queues import get_queue
 
 type JobRow = Row[*tuple[Any, ...]]
@@ -24,6 +25,7 @@ _SUMMARY = (
     Job.max_retries,
     Job.failure_count,
     Job.failure_reason,
+    Job.cancel_requested_at,
     Job.ready_at,
     Job.created_at,
 )
@@ -93,6 +95,29 @@ def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
     if row is None:
         raise NotFoundError("There is no such job.")
     return row
+
+
+def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
+    """Cancel a job that is waiting, or ask the worker of a running one to stop it."""
+    # Locked, so that it cannot be claimed or finished between this look and the change.
+    status = session.scalar(
+        select(Job.status)
+        .where(Job.id == job_id, Job.application_id == application_id)
+        .with_for_update()
+    )
+    if status is None:
+        raise NotFoundError("There is no such job.")
+    if status in (JobStatus.COMPLETED, JobStatus.FAILED):
+        raise ConflictError(f"The job has already {status}.")
+    if status is not JobStatus.CANCELLED:
+        # The first request counts. Its ID may stay in Redis: a cancelled job cannot be claimed.
+        change = update(Job) if status is JobStatus.RUNNING else transition(JobStatus.CANCELLED)
+        session.execute(
+            change.where(Job.id == job_id).values(
+                cancel_requested_at=func.coalesce(Job.cancel_requested_at, func.now())
+            )
+        )
+    return get_job(session, application_id, job_id)
 
 
 def list_attempts(session: Session, application_id: UUID, job_id: UUID) -> Sequence[JobAttempt]:

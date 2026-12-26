@@ -158,6 +158,23 @@ A failed attempt is retried until the job has failed more than `max_retries` tim
 - Timeouts, handler processes that die and unknown tasks are retried too. A newer worker may know the task.
 - Two kinds of failure are final at once, with the reason `non_retryable`: a result that cannot be stored, and a `NonRetryableError` raised by the handler.
 
+## Cancelling
+
+`POST /api/v1/jobs/{id}/cancel` depends on the job's state:
+
+| State | Answer | What happens |
+|---|---|---|
+| `pending`, `queued`, `retrying` | `200` | The job is `cancelled` at once and never runs |
+| `running` | `202` | `cancel_requested_at` is set. The worker sees it at its next lease renewal and kills the handler, within about 11 s |
+| `cancelled` | `200` | Nothing |
+| `completed`, `failed` | `409` | Nothing |
+
+- After a `202`, look at the job again to see how it ended. If the handler succeeds first, the job is `completed`.
+- Any other ending becomes `cancelled`: an error, a timeout, a release at shutdown or a lost worker. `end_attempt(...)` decides this, so there are no exceptions. None of them counts as a failure, but the attempt keeps its error.
+- If the worker is lost, the job is `cancelled` once its lease expires, within about 31 s.
+- A cancelled job's ID may stay in Redis for a while. A worker that pops it cannot claim the job, and moves on.
+- Cancelling does not undo what the handler already did, and does not stop programs it started.
+
 ## Workers
 
 Compose starts one worker, with the handlers in `backend/examples`. It mounts that folder instead of building it into the image, so restart the worker after changing a handler. For more workers, use `docker compose up --detach --scale worker=3`.

@@ -60,6 +60,9 @@ class JobSummary(BaseModel):
     failure_reason: FailureReason | None = Field(
         description="Why a failed job is not retried; null for any other job"
     )
+    cancel_requested_at: datetime | None = Field(
+        description="A running job stops within seconds of this, unless it completes first"
+    )
     ready_at: datetime
     created_at: datetime
 
@@ -181,3 +184,21 @@ def list_attempts(
     with Session(request.app.state.engine) as session:
         found = jobs.list_attempts(session, application_id, job_id)
         return AttemptList(items=[AttemptOut.model_validate(attempt) for attempt in found])
+
+
+@router.post(
+    "/{job_id}/cancel",
+    responses={
+        202: {"model": JobOut, "description": "The job is running, and its worker will stop it"},
+        409: {"model": ErrorBody, "description": "The job has already completed or failed"},
+    },
+)
+def cancel_job(
+    request: Request, response: Response, application_id: CurrentApplication, job_id: UUID
+) -> JobOut:
+    """Cancel a job. One that is waiting will never run. Repeating this is harmless."""
+    with Session(request.app.state.engine) as session, session.begin():
+        job = JobOut.model_validate(jobs.cancel_job(session, application_id, job_id))
+    if job.status is JobStatus.RUNNING:
+        response.status_code = 202
+    return job
