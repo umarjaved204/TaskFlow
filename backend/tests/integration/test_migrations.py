@@ -119,13 +119,32 @@ def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
                     " WHERE j.task = 'retrying'"
                 )
             )
+            connection.execute(
+                text(
+                    "INSERT INTO jobs (application_id, queue_id, task, payload, status,"
+                    " timeout_seconds, max_retries, cancel_requested_at)"
+                    " SELECT application_id, id, 'cancelled', '1', 'cancelled', 60, 5, now()"
+                    " FROM queues"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO job_attempts (job_id, attempt, worker_id, ready_at, outcome)"
+                    " SELECT j.id, 1, w.id, now(), 'cancelled' FROM jobs j, workers w"
+                    " WHERE j.task = 'cancelled'"
+                )
+            )
+        command.downgrade(config, "0013")
+        assert jobs("status, failure_reason")["cancelled"] == ("failed", "non_retryable")
+        assert jobs(outcome)["cancelled"] == ("failed",)
         command.downgrade(config, "0008")
         assert jobs("status") == {
             **{task: (status,) for task, (status, _) in old.items()},
             "retrying": ("pending",),
+            "cancelled": ("failed",),
         }
         command.upgrade(config, "head")
-        assert len(jobs("status")) == 8
+        assert len(jobs("status")) == 9
         with engine.begin() as connection:
             connection.execute(text("TRUNCATE applications, workers CASCADE"))
     finally:

@@ -12,6 +12,10 @@ def test_the_allowed_transitions_are_exactly_these() -> None:
         ("running", "failed"),
         ("running", "pending"),
         ("retrying", "pending"),
+        ("pending", "cancelled"),
+        ("queued", "cancelled"),
+        ("running", "cancelled"),
+        ("retrying", "cancelled"),
     }
 
 

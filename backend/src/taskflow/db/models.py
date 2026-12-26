@@ -135,6 +135,8 @@ class Job(Base):
     )
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[Any | None] = mapped_column(JSONB)
+    # A running job goes on until its worker sees this. It may still complete first.
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Both empty if the job was submitted without a key.
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)

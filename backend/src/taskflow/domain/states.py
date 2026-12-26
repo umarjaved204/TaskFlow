@@ -8,6 +8,7 @@ class JobStatus(StrEnum):
     RETRYING = "retrying"  # failed, and waits until ready_at to be tried again
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class FailureReason(StrEnum):
@@ -21,19 +22,27 @@ class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     RELEASED = "released"  # its worker shut down; this does not count as a failure
+    CANCELLED = "cancelled"  # it did not succeed, and the job had been asked to stop
 
 
 TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     # A worker can claim a job before the dispatcher has marked it queued.
-    JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING}),
-    JobStatus.QUEUED: frozenset({JobStatus.RUNNING}),
+    JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.CANCELLED}),
+    JobStatus.QUEUED: frozenset({JobStatus.RUNNING, JobStatus.CANCELLED}),
     # Back to pending if its worker shuts down before the job is done.
     JobStatus.RUNNING: frozenset(
-        {JobStatus.COMPLETED, JobStatus.RETRYING, JobStatus.FAILED, JobStatus.PENDING}
+        {
+            JobStatus.COMPLETED,
+            JobStatus.RETRYING,
+            JobStatus.FAILED,
+            JobStatus.PENDING,
+            JobStatus.CANCELLED,
+        }
     ),
-    JobStatus.RETRYING: frozenset({JobStatus.PENDING}),
+    JobStatus.RETRYING: frozenset({JobStatus.PENDING, JobStatus.CANCELLED}),
     JobStatus.COMPLETED: frozenset(),
     JobStatus.FAILED: frozenset(),
+    JobStatus.CANCELLED: frozenset(),
 }
 
 
