@@ -185,6 +185,32 @@ def test_a_traceback_is_logged_but_never_returned(
     assert "sample_handlers" in failure["traceback"]
 
 
+def test_a_worker_leaves_a_paused_queue_alone_until_it_is_resumed(
+    log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
+) -> None:
+    app = new_app()
+    client.post("/api/v1/queues", headers=app, json={"name": "q"})
+
+    def submit() -> str:
+        body = {"queue": "q", "task": "echo"}
+        created = client.post("/api/v1/jobs", headers=app, json=body)
+        assert created.status_code == 201  # also while the queue is paused
+        return f"/api/v1/jobs/{created.json()['id']}"
+
+    def statuses(urls: list[str]) -> set[str]:
+        return {client.get(url, headers=app).json()["status"] for url in urls}
+
+    first = submit()
+    eventually(lambda: statuses([first]) == {"completed"}, log)
+    client.post("/api/v1/queues/q/pause", headers=app)
+    waiting = [submit() for _ in range(5)]
+    time.sleep(6)  # long enough for the worker to read the queues again
+    assert statuses(waiting) == {"pending"}
+    client.post("/api/v1/queues/q/resume", headers=app)
+    eventually(lambda: statuses(waiting) == {"completed"}, log)
+    assert {line["level"] for line in lines(log)} == {"info"}
+
+
 def test_a_failing_job_is_retried_by_real_processes(
     engine: Engine, log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
 ) -> None:

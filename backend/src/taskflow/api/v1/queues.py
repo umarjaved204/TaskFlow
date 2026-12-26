@@ -49,6 +49,7 @@ class QueueOut(BaseModel):
     retry_initial_delay_seconds: int
     retry_multiplier: float
     retry_max_delay_seconds: int
+    paused_at: datetime | None = Field(description="While this is set, no job in the queue starts")
     created_at: datetime
 
 
@@ -86,3 +87,27 @@ def get_queue(
 ) -> QueueOut:
     with Session(request.app.state.engine) as session:
         return QueueOut.model_validate(queues.get_queue(session, application_id, name))
+
+
+@router.post("/{name}/pause", responses={404: {"model": ErrorBody}})
+def pause_queue(
+    request: Request,
+    application_id: CurrentApplication,
+    name: Annotated[str, Path(pattern=NAME_PATTERN)],
+) -> QueueOut:
+    """Start no more jobs from this queue. Running ones carry on, and new ones are accepted."""
+    with Session(request.app.state.engine) as session, session.begin():
+        return QueueOut.model_validate(queues.pause_queue(session, application_id, name))
+
+
+@router.post("/{name}/resume", responses={404: {"model": ErrorBody}})
+def resume_queue(
+    request: Request,
+    application_id: CurrentApplication,
+    name: Annotated[str, Path(pattern=NAME_PATTERN)],
+) -> QueueOut:
+    """Let jobs start again. Workers can take a few seconds to notice."""
+    with Session(request.app.state.engine) as session, session.begin():
+        queue = QueueOut.model_validate(queues.resume_queue(session, application_id, name))
+    request.app.state.dispatcher.wake()  # after the commit, or it would still skip the queue
+    return queue

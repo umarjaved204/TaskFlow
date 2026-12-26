@@ -128,6 +128,16 @@ A job's `priority` is 0 to 9, and 0 by default. Within a queue, the job with the
 - Priorities of different queues are not compared.
 - Postgres calculates `score` as a column of `jobs`, so it follows every change to `ready_at` by itself. Never calculate it anywhere else.
 
+## Pausing a queue
+
+`POST /api/v1/queues/{name}/pause` sets `paused_at`, and `/resume` clears it. Repeating either is harmless.
+
+- Once the pause request has returned, no job in the queue starts. Jobs that are already `running` carry on.
+- Submissions are still accepted. They wait as `pending`, because dispatch passes over paused queues.
+- IDs may already be in Redis. A worker that pops one parks the job: it is `pending` again, keeps its score, and no attempt is counted. `park(...)` in `taskflow/engine/transitions.py` does this.
+- After a refusal, all slots of that worker process skip the queue for about a second. If every queue is skipped, the slot sleeps.
+- Workers drop paused queues from their list when they next read it, within 5 s. For the same reason, a resumed queue can take about 7 s to start again.
+
 ## Rebuilding Redis
 
 Redis keeps nothing on disk, and a worker can die just after it pops an ID. Either way a job is `queued` with no ID in Redis. `reconcile(...)` in `taskflow/engine/reconcile.py` repairs this: when the scheduler starts, and every 30 s after that, it pushes the ID of every `queued` job again.
@@ -139,9 +149,11 @@ Redis keeps nothing on disk, and a worker can die just after it pops an ID. Eith
 
 ## Claiming
 
-A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
+A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
 
 - The same ID can turn up twice. The second claim finds the job already `running` and changes nothing.
+- Claims from one queue run one after another, because each locks the queue's row until it commits. A pause takes its turn among them. The lock is `FOR NO KEY UPDATE`: a plain `FOR UPDATE` would also block submissions.
+- Always lock the queue before the job. The other order could deadlock.
 - A claim waits for the job's row lock. Never add `SKIP LOCKED`: during dispatch the ID may already have been popped while the row is still locked, and skipping it would lose the job's only ID.
 - If Postgres fails during a claim, the ID goes back with its original score and the slot pauses for a second.
 - Redis serves the first non-empty queue it is given, so each slot starts its list just after the queue it served last.
@@ -210,7 +222,7 @@ Compose starts one worker, with the handlers in `backend/examples`. It mounts th
 
 To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
 
-- A worker serves every queue of every application, and re-reads the list every 5 s.
+- A worker serves every queue of every application that is not [paused](#pausing-a-queue), and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message and [whether to retry](#retries). It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
 - Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.

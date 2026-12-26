@@ -43,6 +43,24 @@ def test_create_get_and_list(new_app: NewApp, client: TestClient) -> None:
     assert names(client, app) == ["a", "custom", "emails"]
 
 
+def test_pause_and_resume_can_be_repeated(new_app: NewApp, client: TestClient) -> None:
+    app, other = new_app(), new_app()
+    created = client.post(URL, headers=app, json={"name": "q"}).json()
+    assert created["paused_at"] is None
+    first, again = (client.post(f"{URL}/q/pause", headers=app) for _ in range(2))
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert first.json()["paused_at"]
+    assert again.json() == first.json()  # the first one counts
+    assert client.get(f"{URL}/q", headers=app).json() == first.json()
+    for action in ("pause", "resume"):
+        theirs = client.post(f"{URL}/q/{action}", headers=other)
+        assert (theirs.status_code, theirs.json()["error"]["code"]) == (404, "not_found")
+    assert client.get(f"{URL}/q", headers=app).json() == first.json()
+    for _ in range(2):
+        resumed = client.post(f"{URL}/q/resume", headers=app)
+        assert (resumed.status_code, resumed.json()) == (200, created)
+
+
 def test_a_duplicate_name_is_a_conflict_and_changes_nothing(
     new_app: NewApp, client: TestClient
 ) -> None:
