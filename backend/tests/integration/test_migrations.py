@@ -97,6 +97,9 @@ def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
             "invalid": ("failed", *permanent),
             "too_large": ("failed", *permanent),
         }
+        # Priority 0 keeps the order that jobs had before there were priorities.
+        same_place = "priority, score = EXTRACT(epoch FROM ready_at)::double precision"
+        assert jobs(same_place) == dict.fromkeys(old, (0, True))
         outcome = "(SELECT outcome FROM job_attempts WHERE job_id = jobs.id)"
         assert jobs(outcome) == {
             **dict.fromkeys(("pending", "queued", "running"), (None,)),

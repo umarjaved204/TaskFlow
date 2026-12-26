@@ -4,7 +4,9 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    Computed,
     DateTime,
+    Double,
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
@@ -99,8 +101,8 @@ class Job(Base):
         # For listing newest first, by application or by queue.
         Index(None, "application_id", "id"),
         Index(None, "queue_id", "id"),
-        # For the dispatcher, which looks for pending jobs every second.
-        Index("ix_jobs_pending", "ready_at", postgresql_where=text("status = 'pending'")),
+        # For the dispatcher, which takes the best pending jobs of each queue every second.
+        Index("ix_jobs_pending", "queue_id", "score", postgresql_where=text("status = 'pending'")),
         # For the scheduler, which looks for due retries every second.
         Index("ix_jobs_retrying", "ready_at", postgresql_where=text("status = 'retrying'")),
         # For the scheduler, which looks for expired leases every second.
@@ -144,6 +146,17 @@ class Job(Base):
     request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
     # When the next or current attempt could start: at submission, or when its retry was due.
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    priority: Mapped[int] = mapped_column(server_default=text("0"))
+    # The job's place in its queue: the lowest runs first. Each priority level is worth a head start
+    # of 60 s. Postgres only accepts an expression that does not depend on the session's time zone.
+    score: Mapped[float] = mapped_column(
+        Double,
+        Computed(
+            "(EXTRACT(epoch FROM (ready_at AT TIME ZONE 'UTC'))"
+            " - (priority * 60)::numeric)::double precision",
+            persisted=True,
+        ),
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
