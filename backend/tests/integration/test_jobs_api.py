@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Engine, update
+from sqlalchemy import Engine, select, update
 
 from taskflow.db.models import Job
 from taskflow.domain.json_values import MAX_BYTES, MAX_DEPTH
@@ -59,6 +59,21 @@ def test_submit_then_get(client: TestClient, app: Headers) -> None:
     assert get(client, app, job) == job
 
     assert submit(client, app, timeout_seconds=5).json()["timeout_seconds"] == 5
+
+
+def test_a_job_takes_the_queues_retry_limit_unless_it_has_its_own(
+    engine: Engine, client: TestClient, app: Headers
+) -> None:
+    def stored(**fields: int) -> int | None:
+        job_id = submit(client, app, **fields).json()["id"]
+        with engine.connect() as connection:
+            return connection.scalar(select(Job.max_retries).where(Job.id == UUID(job_id)))
+
+    assert stored() == 5
+    assert stored(max_retries=0) == 0  # not mistaken for "not set"
+    assert stored(max_retries=20) == 20
+    for refused in (-1, 21):
+        assert submit(client, app, max_retries=refused).status_code == 422
 
 
 def test_an_unknown_queue_is_not_found(client: TestClient, app: Headers) -> None:
@@ -225,7 +240,7 @@ def test_a_finished_job_shows_how_it_ended(
     outcome: Outcome,
     expected: tuple[Any, ...],
 ) -> None:
-    job = submit(client, app).json()
+    job = submit(client, app, max_retries=0).json()
     url = f"{URL}/{job['id']}"
 
     def attempts() -> list[dict[str, Any]]:
@@ -258,7 +273,7 @@ def test_attempts_are_listed_in_order_and_the_job_shows_the_latest(
         claimed = claim(engine, worker_id, job_id)
         assert claimed is not None
         finish(engine, claimed, Outcome(None, "E", message))
-        if message == "first":  # there are no retries yet
+        if message == "first":  # skip the backoff
             with engine.begin() as connection:
                 connection.execute(
                     update(Job).where(Job.id == job_id).values(status=JobStatus.QUEUED)

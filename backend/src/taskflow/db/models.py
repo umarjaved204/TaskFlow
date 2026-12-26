@@ -1,4 +1,5 @@
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
@@ -18,10 +19,22 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus
 
 ERROR_TYPE_LENGTH = 200
 ERROR_MESSAGE_LENGTH = 2000
+
+
+def _one_of(values: type[StrEnum], name: str) -> Enum:
+    """Text that Postgres only accepts if it is one of these values."""
+    return Enum(
+        values,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        length=20,
+        values_callable=lambda members: [member.value for member in members],
+    )
 
 
 class Base(DeclarativeBase):
@@ -69,6 +82,10 @@ class Queue(Base):
     application_id: Mapped[UUID] = mapped_column(ForeignKey("applications.id"))
     name: Mapped[str] = mapped_column(String(63))
     default_timeout_seconds: Mapped[int]
+    max_retries: Mapped[int]  # for jobs that do not set their own
+    retry_initial_delay_seconds: Mapped[int]
+    retry_multiplier: Mapped[float]
+    retry_max_delay_seconds: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -84,6 +101,8 @@ class Job(Base):
         Index(None, "queue_id", "id"),
         # For the dispatcher, which looks for pending jobs every second.
         Index("ix_jobs_pending", "ready_at", postgresql_where=text("status = 'pending'")),
+        # For the scheduler, which looks for due retries every second.
+        Index("ix_jobs_retrying", "ready_at", postgresql_where=text("status = 'retrying'")),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -92,21 +111,19 @@ class Job(Base):
     task: Mapped[str] = mapped_column(String(200))
     payload: Mapped[Any] = mapped_column(JSONB)
     # Change it only through taskflow.engine.transitions.
-    status: Mapped[JobStatus] = mapped_column(
-        Enum(
-            JobStatus,
-            name="status",
-            native_enum=False,
-            create_constraint=True,
-            length=20,
-            values_callable=lambda states: [state.value for state in states],
-        )
-    )
+    status: Mapped[JobStatus] = mapped_column(_one_of(JobStatus, "status"))
     timeout_seconds: Mapped[int]
     # Goes up on every claim and never resets, so it tells a worker's own claim from a later one.
     attempt: Mapped[int] = mapped_column(server_default=text("0"))
+    max_retries: Mapped[int]
+    # Failures since the job was submitted. Unlike attempt, it only counts what uses up a retry.
+    failure_count: Mapped[int] = mapped_column(server_default=text("0"))
+    failure_reason: Mapped[FailureReason | None] = mapped_column(
+        _one_of(FailureReason, "failure_reason")
+    )
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[Any | None] = mapped_column(JSONB)
+    # When the next or current attempt could start: at submission, or when its retry was due.
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -128,6 +145,8 @@ class JobAttempt(Base):
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # the job's, when claimed
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[AttemptOutcome | None] = mapped_column(_one_of(AttemptOutcome, "outcome"))
+    retry_delay_seconds: Mapped[float | None]  # empty if no retry followed
     # Both empty if the attempt succeeded.
     error_type: Mapped[str | None] = mapped_column(String(ERROR_TYPE_LENGTH))
     error_message: Mapped[str | None] = mapped_column(String(ERROR_MESSAGE_LENGTH))

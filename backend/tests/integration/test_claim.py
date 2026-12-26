@@ -41,7 +41,9 @@ def test_a_claim_sets_the_lease_and_records_the_attempt(
     assert attempt.started_at == job.lease_expires_at - LEASE
 
 
-@pytest.mark.parametrize("status", [JobStatus.RUNNING, JobStatus.COMPLETED, JobStatus.FAILED])
+@pytest.mark.parametrize(
+    "status", [status for status in JobStatus if status not in ("pending", "queued")]
+)
 def test_a_job_that_is_not_waiting_cannot_be_claimed(
     engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, status: JobStatus
 ) -> None:

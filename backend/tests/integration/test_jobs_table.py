@@ -22,7 +22,15 @@ def new_queue(session: Session) -> Queue:
     application = Application(name=f"app-{uuid4()}")
     session.add(application)
     session.flush()
-    queue = Queue(application_id=application.id, name="q", default_timeout_seconds=60)
+    queue = Queue(
+        application_id=application.id,
+        name="q",
+        default_timeout_seconds=60,
+        max_retries=5,
+        retry_initial_delay_seconds=5,
+        retry_multiplier=2,
+        retry_max_delay_seconds=900,
+    )
     session.add(queue)
     session.flush()
     return queue
@@ -36,6 +44,7 @@ def new_job(session: Session, queue: Queue, status: JobStatus = JobStatus.PENDIN
         payload={"n": 1},
         status=status,
         timeout_seconds=60,
+        max_retries=0,
     )
     session.add(job)
     session.flush()
@@ -83,6 +92,7 @@ def test_a_job_cannot_use_another_applications_queue(session: Session) -> None:
                 payload={},
                 status=JobStatus.PENDING,
                 timeout_seconds=60,
+                max_retries=0,
             )
         )
         session.flush()

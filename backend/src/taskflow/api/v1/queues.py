@@ -26,6 +26,18 @@ class QueueCreate(BaseModel):
     default_timeout_seconds: int = Field(
         default=300, ge=1, le=3600, description="Used by jobs that do not set their own timeout"
     )
+    max_retries: int = Field(
+        default=5, ge=0, le=20, description="Used by jobs that do not set their own"
+    )
+    retry_initial_delay_seconds: int = Field(
+        default=5, ge=1, le=3600, description="The longest wait before the first retry"
+    )
+    retry_multiplier: float = Field(
+        default=2, ge=1, le=10, description="How much longer each further wait can be"
+    )
+    retry_max_delay_seconds: int = Field(
+        default=900, ge=1, le=86400, description="No wait is longer than this"
+    )
 
 
 class QueueOut(BaseModel):
@@ -33,6 +45,10 @@ class QueueOut(BaseModel):
 
     name: str
     default_timeout_seconds: int
+    max_retries: int
+    retry_initial_delay_seconds: int
+    retry_multiplier: float
+    retry_max_delay_seconds: int
     created_at: datetime
 
 
@@ -49,8 +65,7 @@ def create_queue(
         queue = queues.create_queue(
             session,
             application_id,
-            body.name,
-            default_timeout_seconds=body.default_timeout_seconds,
+            **body.model_dump(),
             limit=request.app.state.settings.max_queues_per_application,
         )
         return QueueOut.model_validate(queue)

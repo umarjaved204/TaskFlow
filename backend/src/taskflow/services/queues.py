@@ -9,7 +9,16 @@ from taskflow.services.errors import ConflictError, NotFoundError, QueueLimitErr
 
 
 def create_queue(
-    session: Session, application_id: UUID, name: str, *, default_timeout_seconds: int, limit: int
+    session: Session,
+    application_id: UUID,
+    name: str,
+    *,
+    default_timeout_seconds: int,
+    max_retries: int,
+    retry_initial_delay_seconds: int,
+    retry_multiplier: float,
+    retry_max_delay_seconds: int,
+    limit: int,
 ) -> Queue:
     # One create at a time per application, or two could both see room for one more. The lock does
     # not hold up inserts that only refer to the application, such as a new API key.
@@ -24,7 +33,13 @@ def create_queue(
     if len(names) >= limit:
         raise QueueLimitError(f"An application can have at most {limit} queue(s).")
     queue = Queue(
-        application_id=application_id, name=name, default_timeout_seconds=default_timeout_seconds
+        application_id=application_id,
+        name=name,
+        default_timeout_seconds=default_timeout_seconds,
+        max_retries=max_retries,
+        retry_initial_delay_seconds=retry_initial_delay_seconds,
+        retry_multiplier=retry_multiplier,
+        retry_max_delay_seconds=retry_max_delay_seconds,
     )
     session.add(queue)
     session.flush()

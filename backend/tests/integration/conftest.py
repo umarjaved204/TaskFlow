@@ -111,7 +111,15 @@ def new_queue(engine: Engine) -> Callable[[], UUID]:
             application = Application(name=f"app-{uuid4()}")
             session.add(application)
             session.flush()
-            queue = Queue(application_id=application.id, name="q", default_timeout_seconds=60)
+            queue = Queue(
+                application_id=application.id,
+                name="q",
+                default_timeout_seconds=60,
+                max_retries=5,
+                retry_initial_delay_seconds=5,
+                retry_multiplier=2,
+                retry_max_delay_seconds=900,
+            )
             session.add(queue)
             session.flush()
             return queue.id
@@ -126,7 +134,7 @@ def queue_id(new_queue: Callable[[], UUID]) -> UUID:
 
 @pytest.fixture
 def add_jobs() -> Callable[..., set[str]]:
-    """A function that adds pending jobs to a queue and returns their IDs."""
+    """A function that adds pending jobs, without retries, and returns their IDs."""
 
     def add(engine: Engine, queue_id: UUID, count: int = 1) -> set[str]:
         with engine.begin() as connection:
@@ -140,6 +148,7 @@ def add_jobs() -> Callable[..., set[str]]:
                 "payload": {},
                 "status": JobStatus.PENDING,
                 "timeout_seconds": 60,
+                "max_retries": 0,
             }
             ids = connection.scalars(insert(Job).values([row] * count).returning(Job.id))
             return {str(job_id) for job_id in ids}

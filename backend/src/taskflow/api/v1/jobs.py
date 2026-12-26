@@ -40,6 +40,9 @@ class JobSubmit(BaseModel):
     timeout_seconds: int | None = Field(
         default=None, ge=1, le=3600, description="Defaults to the queue's setting"
     )
+    max_retries: int | None = Field(
+        default=None, ge=0, le=20, description="Defaults to the queue's setting"
+    )
 
 
 class JobSummary(BaseModel):
@@ -57,7 +60,9 @@ class JobSummary(BaseModel):
 class JobOut(JobSummary):
     payload: Any
     result: Any = Field(description="What the handler returned; null until the job completes")
-    error_type: str | None = Field(description="Null unless the job failed")
+    error_type: str | None = Field(
+        description="From the latest attempt. Also set while a failed job waits to be retried"
+    )
     error_message: str | None
 
 
@@ -92,6 +97,7 @@ def submit_job(request: Request, application_id: CurrentApplication, body: JobSu
                 task=body.task,
                 payload=body.payload,
                 timeout_seconds=body.timeout_seconds,
+                max_retries=body.max_retries,
             )
         )
     request.app.state.dispatcher.wake()  # after the commit, or it would not see the job

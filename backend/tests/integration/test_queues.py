@@ -29,7 +29,18 @@ def test_create_get_and_list(new_app: NewApp, client: TestClient) -> None:
 
     defaulted = client.post(URL, headers=app, json={"name": "a"})
     assert defaulted.json()["default_timeout_seconds"] == 300
-    assert names(client, app) == ["a", "emails"]
+    retries = {
+        "max_retries": 5,
+        "retry_initial_delay_seconds": 5,
+        "retry_multiplier": 2,
+        "retry_max_delay_seconds": 900,
+    }
+    assert retries.items() <= defaulted.json().items()
+    chosen = {**retries, "max_retries": 0, "retry_multiplier": 1.5}
+    custom = client.post(URL, headers=app, json={"name": "custom", **chosen})
+    assert chosen.items() <= custom.json().items()
+    assert client.get(f"{URL}/custom", headers=app).json() == custom.json()
+    assert names(client, app) == ["a", "custom", "emails"]
 
 
 def test_a_duplicate_name_is_a_conflict_and_changes_nothing(
@@ -139,6 +150,15 @@ def test_another_applications_queue_is_invisible(new_app: NewApp, client: TestCl
         ({"name": "x" * 64}, "body.name"),
         ({"name": "ok", "default_timeout_seconds": 0}, "body.default_timeout_seconds"),
         ({"name": "ok", "default_timeout_seconds": 3601}, "body.default_timeout_seconds"),
+        ({"name": "ok", "max_retries": -1}, "body.max_retries"),
+        ({"name": "ok", "max_retries": 21}, "body.max_retries"),
+        ({"name": "ok", "retry_initial_delay_seconds": 0}, "body.retry_initial_delay_seconds"),
+        ({"name": "ok", "retry_initial_delay_seconds": 3601}, "body.retry_initial_delay_seconds"),
+        ({"name": "ok", "retry_multiplier": 0.9}, "body.retry_multiplier"),
+        ({"name": "ok", "retry_multiplier": 10.1}, "body.retry_multiplier"),
+        ({"name": "ok", "retry_multiplier": "nan"}, "body.retry_multiplier"),
+        ({"name": "ok", "retry_max_delay_seconds": 0}, "body.retry_max_delay_seconds"),
+        ({"name": "ok", "retry_max_delay_seconds": 86401}, "body.retry_max_delay_seconds"),
         ({"name": "ok", "default_timeout": 60}, "body.default_timeout"),
         ({"name": "ok", "application_id": "someone-else"}, "body.application_id"),
     ],

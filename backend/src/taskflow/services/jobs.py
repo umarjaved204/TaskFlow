@@ -33,6 +33,7 @@ def submit_job(
     task: str,
     payload: object,
     timeout_seconds: int | None,
+    max_retries: int | None,
 ) -> JobRow:
     """Store a job. The payload must already have passed check_json."""
     check_size(payload)
@@ -44,6 +45,7 @@ def submit_job(
         payload=payload,
         status=JobStatus.PENDING,
         timeout_seconds=timeout_seconds or target.default_timeout_seconds,
+        max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
     )
     session.add(job)
     session.flush()

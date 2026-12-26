@@ -5,6 +5,19 @@ class JobStatus(StrEnum):
     PENDING = "pending"  # ready to run, not in Redis yet
     QUEUED = "queued"  # its ID has been pushed to Redis
     RUNNING = "running"  # one attempt holds the lease
+    RETRYING = "retrying"  # failed, and waits until ready_at to be tried again
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class FailureReason(StrEnum):
+    """Why a failed job is not retried."""
+
+    RETRIES_EXHAUSTED = "retries_exhausted"
+    NON_RETRYABLE = "non_retryable"
+
+
+class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
 
@@ -13,7 +26,8 @@ TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     # A worker can claim a job before the dispatcher has marked it queued.
     JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING}),
     JobStatus.QUEUED: frozenset({JobStatus.RUNNING}),
-    JobStatus.RUNNING: frozenset({JobStatus.COMPLETED, JobStatus.FAILED}),
+    JobStatus.RUNNING: frozenset({JobStatus.COMPLETED, JobStatus.RETRYING, JobStatus.FAILED}),
+    JobStatus.RETRYING: frozenset({JobStatus.PENDING}),
     JobStatus.COMPLETED: frozenset(),
     JobStatus.FAILED: frozenset(),
 }
