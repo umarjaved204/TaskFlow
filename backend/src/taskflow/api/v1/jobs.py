@@ -1,8 +1,10 @@
+import hashlib
+import json
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request, Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -95,20 +97,53 @@ class JobPage(BaseModel):
     next_cursor: UUID | None = Field(description="Pass as cursor to get the next, older page")
 
 
-@router.post("", status_code=201, responses={413: {"model": ErrorBody}})
-def submit_job(request: Request, application_id: CurrentApplication, body: JobSubmit) -> JobOut:
+def _hash(body: JobSubmit) -> bytes:
+    """The same for two bodies that mean the same.
+
+    Fields at their default are left out, so adding an optional field does not change old hashes.
+    """
+    return hashlib.sha256(
+        json.dumps(body.model_dump(exclude_defaults=True), sort_keys=True).encode()
+    ).digest()
+
+
+@router.post(
+    "",
+    status_code=201,
+    responses={
+        200: {"model": JobOut, "description": "The job this idempotency key already created"},
+        413: {"model": ErrorBody},
+    },
+)
+def submit_job(
+    request: Request,
+    response: Response,
+    application_id: CurrentApplication,
+    body: JobSubmit,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            pattern=r"^[ -~]{1,255}$",
+            description="Makes it safe to send the request again: the same key and body return "
+            "the job that already exists. 1 to 255 printable ASCII characters",
+        ),
+    ] = None,
+) -> JobOut:
     with Session(request.app.state.engine) as session, session.begin():
-        job = JobOut.model_validate(
-            jobs.submit_job(
-                session,
-                application_id,
-                queue=body.queue,
-                task=body.task,
-                payload=body.payload,
-                timeout_seconds=body.timeout_seconds,
-                max_retries=body.max_retries,
-            )
+        row, created = jobs.submit_job(
+            session,
+            application_id,
+            queue=body.queue,
+            task=body.task,
+            payload=body.payload,
+            timeout_seconds=body.timeout_seconds,
+            max_retries=body.max_retries,
+            idempotency_key=idempotency_key,
+            request_hash=_hash(body) if idempotency_key is not None else None,
         )
+        job = JobOut.model_validate(row)
+    if not created:
+        response.status_code = 200
     request.app.state.dispatcher.wake()  # after the commit, or it would not see the job
     return job
 

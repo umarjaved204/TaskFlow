@@ -3,12 +3,13 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Row, and_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
-from taskflow.services.errors import NotFoundError
+from taskflow.services.errors import IdempotencyKeyReusedError, NotFoundError
 from taskflow.services.queues import get_queue
 
 type JobRow = Row[*tuple[Any, ...]]
@@ -37,22 +38,48 @@ def submit_job(
     payload: object,
     timeout_seconds: int | None,
     max_retries: int | None,
-) -> JobRow:
-    """Store a job. The payload must already have passed check_json."""
+    idempotency_key: str | None = None,
+    request_hash: bytes | None = None,
+) -> tuple[JobRow, bool]:
+    """Store a job, or find the one its key already created. Also returns whether it is new.
+
+    The payload must already have passed check_json. A key needs the hash of its request.
+    """
     check_size(payload)
     target = get_queue(session, application_id, queue)
-    job = Job(
-        application_id=application_id,
-        queue_id=target.id,
-        task=task,
-        payload=payload,
-        status=JobStatus.PENDING,
-        timeout_seconds=timeout_seconds or target.default_timeout_seconds,
-        max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
+    # If another request is creating a job with this key, this waits until it commits or rolls back.
+    new_id = session.scalar(
+        insert(Job)
+        .values(
+            application_id=application_id,
+            queue_id=target.id,
+            task=task,
+            payload=payload,
+            status=JobStatus.PENDING,
+            timeout_seconds=timeout_seconds or target.default_timeout_seconds,
+            max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[Job.application_id, Job.idempotency_key],
+            index_where=Job.idempotency_key.is_not(None),
+        )
+        .returning(Job.id)
     )
-    session.add(job)
-    session.flush()
-    return get_job(session, application_id, job.id)
+    if new_id is not None:
+        return get_job(session, application_id, new_id), True
+
+    original_id, original_hash = session.execute(
+        select(Job.id, Job.request_hash).where(
+            Job.application_id == application_id, Job.idempotency_key == idempotency_key
+        )
+    ).one()
+    if original_hash != request_hash:
+        raise IdempotencyKeyReusedError(
+            "This idempotency key was already used for a different request."
+        )
+    return get_job(session, application_id, original_id), False
 
 
 def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:

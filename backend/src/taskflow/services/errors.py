@@ -8,6 +8,10 @@ class ConflictError(Exception):
     code = "conflict"
 
 
+class IdempotencyKeyReusedError(Exception):
+    """The idempotency key already belongs to a job that was submitted with another body."""
+
+
 class QueueLimitError(ConflictError):
     """The application already has as many queues as it may have."""
 

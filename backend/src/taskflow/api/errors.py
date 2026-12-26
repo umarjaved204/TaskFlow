@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from taskflow.domain.json_values import JsonTooLargeError
-from taskflow.services.errors import ConflictError, NotFoundError
+from taskflow.services.errors import ConflictError, IdempotencyKeyReusedError, NotFoundError
 
 
 class ErrorDetail(BaseModel):
@@ -78,3 +78,7 @@ def install(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def conflict(_: Request, error: ConflictError) -> JSONResponse:
         return error_response(409, str(error), code=error.code)
+
+    @app.exception_handler(IdempotencyKeyReusedError)
+    async def key_reused(_: Request, error: IdempotencyKeyReusedError) -> JSONResponse:
+        return error_response(422, str(error), code="idempotency_key_reused")

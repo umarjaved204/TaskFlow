@@ -83,6 +83,23 @@ The allowed changes are listed once, in `taskflow/domain/states.py`. Every statu
 
 A new state also needs a migration, because Postgres checks the list too.
 
+## Idempotency keys
+
+A client that gets no answer to a submission cannot tell whether the job was created. If it sent an `Idempotency-Key` header, it can send the same request again:
+
+| Request | Answer |
+|---|---|
+| New key | `201` and the new job |
+| Same key, same body | `200` and the original job, in its current state |
+| Same key, different body | `422` with the code `idempotency_key_reused` |
+
+- A key is 1 to 255 printable ASCII characters. Use a new random one, such as a UUID, for each job you want. Keys belong to an application, so two applications can use the same one.
+- A key lasts as long as its job, even if the job failed. To run failed work again as a new job, use a new key.
+- A request that was refused, for example because its queue does not exist, does not use up its key.
+- Bodies are compared by a SHA-256 hash that ignores the order of object keys and leaves out fields at their default. A new optional field with a default therefore does not affect old keys, but changing an existing default would. `1` and `1.0` count as different.
+- A unique index settles races. A request that meets another one with the same key waits until that one commits or rolls back.
+- This prevents duplicate jobs, not duplicate runs: a job can still [run more than once](#handlers).
+
 ## Dispatch
 
 A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, scored by `ready_at`. `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, in one transaction: lock `pending` rows, push their IDs, mark them `queued`, commit.
@@ -205,7 +222,7 @@ Every API error has the same shape. `code` is for programs, `message` is for peo
 {"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
 ```
 
-Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` for one queue too many. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` for one queue too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
 
 ## Health endpoints
 

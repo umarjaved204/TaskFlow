@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, and jobs come back after a worker crash or a Redis restart. But submitting the same job twice still runs it twice. Protection against that comes later in Stage 3.
+**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, and jobs come back after a worker crash or a Redis restart. Cancelling jobs and retrying failed ones by hand come later in Stage 3.
 
 | Part | Technology |
 |---|---|
@@ -58,7 +58,7 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300) and [retry settings](docs/DEVELOPMENT.md#retries) |
 | `GET /api/v1/queues` | List queues |
 | `GET /api/v1/queues/{name}` | Get one queue |
-| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600) and `max_retries` (0 to 20) |
+| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600) and `max_retries` (0 to 20). With an `Idempotency-Key` header, sending it again is [safe](docs/DEVELOPMENT.md#idempotency-keys) |
 | `GET /api/v1/jobs` | List jobs, newest first. Filter with `queue` and `status`; page with `limit` and `cursor` |
 | `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
 | `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job, and how it ended |
