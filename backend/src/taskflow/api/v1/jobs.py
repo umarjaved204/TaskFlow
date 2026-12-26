@@ -71,7 +71,7 @@ class JobOut(JobSummary):
     payload: Any
     result: Any = Field(description="What the handler returned; null until the job completes")
     error_type: str | None = Field(
-        description="From the latest attempt. Also set while a failed job waits to be retried"
+        description="From the latest attempt. Also set while a failed job waits to run again"
     )
     error_message: str | None
 
@@ -201,4 +201,16 @@ def cancel_job(
         job = JobOut.model_validate(jobs.cancel_job(session, application_id, job_id))
     if job.status is JobStatus.RUNNING:
         response.status_code = 202
+    return job
+
+
+@router.post(
+    "/{job_id}/retry",
+    responses={409: {"model": ErrorBody, "description": "The job has not failed"}},
+)
+def retry_job(request: Request, application_id: CurrentApplication, job_id: UUID) -> JobOut:
+    """Run a failed job again, with all of its retries."""
+    with Session(request.app.state.engine) as session, session.begin():
+        job = JobOut.model_validate(jobs.retry_job(session, application_id, job_id))
+    request.app.state.dispatcher.wake()  # after the commit, or it would not see the job
     return job

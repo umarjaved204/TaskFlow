@@ -97,9 +97,8 @@ def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
     return row
 
 
-def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
-    """Cancel a job that is waiting, or ask the worker of a running one to stop it."""
-    # Locked, so that it cannot be claimed or finished between this look and the change.
+def _lock(session: Session, application_id: UUID, job_id: UUID) -> JobStatus:
+    """Return the job's status, which nobody else can change until the transaction ends."""
     status = session.scalar(
         select(Job.status)
         .where(Job.id == job_id, Job.application_id == application_id)
@@ -107,6 +106,12 @@ def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
     )
     if status is None:
         raise NotFoundError("There is no such job.")
+    return status
+
+
+def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
+    """Cancel a job that is waiting, or ask the worker of a running one to stop it."""
+    status = _lock(session, application_id, job_id)
     if status in (JobStatus.COMPLETED, JobStatus.FAILED):
         raise ConflictError(f"The job has already {status}.")
     if status is not JobStatus.CANCELLED:
@@ -117,6 +122,19 @@ def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
                 cancel_requested_at=func.coalesce(Job.cancel_requested_at, func.now())
             )
         )
+    return get_job(session, application_id, job_id)
+
+
+def retry_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
+    """Run a failed job again, with all of its retries. Its attempts stay in its history."""
+    status = _lock(session, application_id, job_id)
+    if status is not JobStatus.FAILED:
+        raise ConflictError(f"Only a failed job can be retried. This one is {status}.")
+    session.execute(
+        transition(JobStatus.PENDING)
+        .where(Job.id == job_id)
+        .values(failure_count=0, failure_reason=None, ready_at=func.now())
+    )
     return get_job(session, application_id, job_id)
 
 

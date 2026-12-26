@@ -154,9 +154,20 @@ A failed attempt is retried until the job has failed more than `max_retries` tim
 - The longest wait is `initial delay × multiplier ^ (failures − 1)`, up to the maximum. The actual wait is random, between half of that and all of it, so jobs that failed together do not all come back together.
 - Until then the job is `retrying`, and `ready_at` is when the retry is due. The scheduler then makes it `pending`, usually within a second.
 - `ready_at` also decides the job's place in the queue, and an attempt's waiting time is `started_at - ready_at`. Neither counts the backoff.
-- `failure_count` is what uses up retries. `attempt` counts claims and never resets.
+- `failure_count` is what uses up retries. `attempt` counts claims and never resets. A [retry by hand](#failed-jobs) sets `failure_count` back to 0.
 - Timeouts, handler processes that die and unknown tasks are retried too. A newer worker may know the task.
 - Two kinds of failure are final at once, with the reason `non_retryable`: a result that cannot be stored, and a `NonRetryableError` raised by the handler.
+
+## Failed jobs
+
+There is no separate dead-letter queue. `GET /api/v1/jobs?status=failed` lists the jobs that TaskFlow has given up on, newest first, each with its `failure_reason`. The index `ix_jobs_failed` keeps that quick however many completed jobs there are.
+
+`POST /api/v1/jobs/{id}/retry` makes a failed job `pending` again. Fix the cause first, or it will most likely fail again.
+
+- It gets all of its retries back. Attempt numbers carry on, and earlier attempts stay in its history.
+- `ready_at` is the time of the request, so its waiting time and its place in the queue count from there.
+- Until the next attempt starts, the job still shows the error of the last one.
+- Only `failed` jobs can be retried. Any other state gets `409`, and so does the second of two requests at once. To run a cancelled job, submit it again.
 
 ## Cancelling
 

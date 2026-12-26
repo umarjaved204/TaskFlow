@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, jobs can be cancelled, and they come back after a worker crash or a Redis restart. Retrying failed jobs by hand comes later in Stage 3.
+**Status: Stage 3 of 6 (reliability), in progress. Not safe for real work yet.** Jobs run, their results are stored, failed jobs are retried, jobs can be cancelled, and they come back after a worker crash or a Redis restart. Failed jobs can be listed and run again.
 
 | Part | Technology |
 |---|---|
@@ -63,6 +63,7 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
 | `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job, and how it ended |
 | `POST /api/v1/jobs/{id}/cancel` | [Cancel](docs/DEVELOPMENT.md#cancelling) a job. `200` if it is cancelled, `202` if it is running and will be stopped |
+| `POST /api/v1/jobs/{id}/retry` | [Run a failed job again](docs/DEVELOPMENT.md#failed-jobs), with all of its retries |
 
 A job is `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
