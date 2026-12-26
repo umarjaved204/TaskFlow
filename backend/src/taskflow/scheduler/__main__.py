@@ -30,10 +30,13 @@ if __name__ == "__main__":
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, lambda *_: sys.exit(0))
     settings = Settings()
-    engine = connect_postgres(settings, pool_size=2, time_limits=True)  # one per loop
+    engine = connect_postgres(settings, pool_size=3, time_limits=True)  # one per loop
     redis = connect_redis(settings)
 
-    # In a thread of its own, because a long backlog takes a while. Nothing else has to wait for it.
+    # These two have threads of their own, because they can take a while: many jobs may be lost at
+    # once, and the backlog may be long. Due retries and dispatch must not wait for them.
+    reaper = Loop({"Reaping lost jobs": partial(reap_batch, engine)}, interval=SWEEP_SECONDS)
+    Thread(target=reaper.run, name="reaper", daemon=True).start()
     reconciler = Loop(
         {"Reconciling Redis": partial(once, partial(reconcile, engine, redis))},
         interval=RECONCILE_SECONDS,
@@ -45,7 +48,6 @@ if __name__ == "__main__":
         {
             # First, so that a due retry is dispatched in the same sweep.
             "Promoting retries": partial(promote_batch, engine),
-            "Reaping lost jobs": partial(reap_batch, engine),
             "Dispatch": partial(dispatch_batch, engine, redis),
         },
         interval=SWEEP_SECONDS,

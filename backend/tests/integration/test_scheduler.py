@@ -85,6 +85,45 @@ def test_the_scheduler_process_promotes_retries_while_redis_is_down(
     assert path.read_text().count("Dispatch failed") == 1
 
 
+def test_due_retries_do_not_wait_until_all_lost_jobs_are_taken_back(
+    engine: Engine, queue_id: UUID, add_jobs: AddJobs, tmp_path: Path
+) -> None:
+    lost = add_jobs(engine, queue_id, 1500)
+    with engine.begin() as connection:
+        connection.execute(
+            update(Job)
+            .where(Job.queue_id == queue_id)
+            .values(status=JobStatus.RUNNING, lease_expires_at=func.now() - timedelta(seconds=1))
+        )
+    still_running = select(func.count()).where(
+        Job.queue_id == queue_id, Job.status == JobStatus.RUNNING
+    )
+
+    def running() -> int:
+        with engine.connect() as connection:
+            return connection.scalar(still_running) or 0
+
+    with (tmp_path / "scheduler.log").open("wb") as stream:
+        process = subprocess.Popen([sys.executable, "-m", "taskflow.scheduler"], stderr=stream)
+    try:
+        deadline = time.monotonic() + 20
+        while running() == len(lost):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        job_id = add_retrying(engine, queue_id, add_jobs, -1)  # reaping has started
+        while status(engine, job_id) == "retrying":
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert running() > 0
+    finally:
+        process.terminate()
+        process.wait(10)
+    with engine.begin() as connection:  # leave no lost jobs to the other tests
+        connection.execute(
+            update(Job).where(Job.queue_id == queue_id).values(status=JobStatus.COMPLETED)
+        )
+
+
 def test_a_failing_task_does_not_stop_the_others(output: io.StringIO) -> None:
     three_turns, turns = Event(), []
 
