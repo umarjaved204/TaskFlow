@@ -14,6 +14,8 @@ from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine.claim import LEASE, Claim, ClaimRefusedError, claim
 from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.finish import RELEASED, Outcome, finish
+from taskflow.engine.reap import reap_batch
 
 type AddJobs = Callable[..., set[str]]
 
@@ -141,3 +143,96 @@ def test_a_claim_during_dispatch_waits_and_then_succeeds(
     assert dispatch_batch(engine, redis) == 1
     claimer.join(10)
     assert claims == [Claim(job_id, 1, "t", {}, 60)]
+
+
+def set_limit(engine: Engine, queue_id: UUID, limit: int) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            update(Queue).where(Queue.id == queue_id).values(concurrency_limit=limit)
+        )
+
+
+def wait_for_lock_waiters(engine: Engine, count: int) -> None:
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    deadline = time.monotonic() + 10
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        while (connection.scalar(waiting) or 0) < count:
+            assert time.monotonic() < deadline, f"fewer than {count} are waiting"
+            time.sleep(0.02)
+
+
+def test_two_claims_together_cannot_pass_a_limit_of_one(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    set_limit(engine, queue_id, 1)
+    ids = [UUID(job_id) for job_id in add_jobs(engine, queue_id, 2)]
+    together = Barrier(2)
+    results: list[str] = []
+
+    def run(job_id: UUID) -> None:
+        together.wait(10)
+        try:
+            claim(engine, worker_id, job_id)
+            results.append("claimed")
+        except ClaimRefusedError:
+            results.append("refused")
+
+    threads = [Thread(target=run, args=(job_id,)) for job_id in ids]
+    # Hold both jobs until both claims wait. Without the queue's lock, both would have counted no
+    # running jobs by then, and both would go through.
+    with engine.begin() as holder:
+        holder.execute(select(Job.id).where(Job.id.in_(ids)).with_for_update())
+        for thread in threads:
+            thread.start()
+        wait_for_lock_waiters(engine, 2)
+    for thread in threads:
+        thread.join(10)
+    assert sorted(results) == ["claimed", "refused"]
+    with engine.connect() as connection:
+        found = connection.scalars(select(Job.status).where(Job.id.in_(ids)))
+        assert sorted(found) == ["pending", "running"]
+
+
+@pytest.mark.parametrize("ending", ["success", "error", "release", "cancel", "lost worker"])
+def test_however_a_job_ends_it_frees_its_place(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, ending: str
+) -> None:
+    set_limit(engine, queue_id, 1)
+    first, second = (UUID(job_id) for job_id in add_jobs(engine, queue_id, 2))
+    mine = claim(engine, worker_id, first)
+    assert mine is not None
+    with pytest.raises(ClaimRefusedError):
+        claim(engine, worker_id, second)
+    this_job = update(Job).where(Job.id == first)
+    if ending == "lost worker":
+        with engine.begin() as connection:
+            connection.execute(this_job.values(lease_expires_at=func.now() - LEASE))
+        assert reap_batch(engine) >= 1
+    else:
+        if ending == "cancel":
+            with engine.begin() as connection:
+                connection.execute(this_job.values(cancel_requested_at=func.now()))
+        outcomes = {"success": Outcome("ok"), "error": Outcome(error_type="E")}
+        assert finish(engine, mine, outcomes.get(ending, RELEASED)) is not None
+    assert claim(engine, worker_id, second) is not None
+
+
+def test_a_claim_does_not_hold_up_submissions(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    set_limit(engine, queue_id, 1)
+    job_id = UUID(add_jobs(engine, queue_id).pop())
+    claimer = Thread(target=claim, args=(engine, worker_id, job_id))
+    with engine.begin() as holder:  # stops the claim halfway, while it has the queue locked
+        holder.execute(select(Job.id).where(Job.id == job_id).with_for_update())
+        claimer.start()
+        wait_for_lock_waiters(engine, 1)
+        started = time.monotonic()
+        add_jobs(engine, queue_id)
+        assert time.monotonic() - started < 1
+        assert claimer.is_alive()
+    claimer.join(10)
+    assert len(attempts(engine, job_id)) == 1

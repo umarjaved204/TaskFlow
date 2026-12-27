@@ -16,6 +16,7 @@ from taskflow.config import Settings
 from taskflow.connections import connect_redis
 from taskflow.db.models import Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
+from taskflow.engine.claim import claim
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.worker import slot as slot_module
 from taskflow.worker.child import Child
@@ -229,16 +230,25 @@ def test_with_every_queue_skipped_the_slot_sleeps_and_leaves_redis_alone(
     assert str(lease.claim.job_id) == job_id
 
 
-def test_a_paused_queue_with_1000_ids_causes_no_hot_loop(
+@pytest.mark.parametrize("reason", ["paused", "full"])
+def test_a_queue_that_refuses_with_1000_ids_causes_no_hot_loop(
     engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
     add_jobs: AddJobs,
+    reason: str,
 ) -> None:
     add_jobs(engine, queue_id, 1000)
     dispatch_all(engine, redis)
-    set_paused(engine, queue_id, True)
+    if reason == "paused":
+        set_paused(engine, queue_id, True)
+    else:
+        assert claim(engine, worker_id, UUID(add_jobs(engine, queue_id).pop())) is not None
+        with engine.begin() as connection:  # the 1,000 were dispatched before there was a limit
+            connection.execute(
+                update(Queue).where(Queue.id == queue_id).values(concurrency_limit=1)
+            )
     skip_until: dict[UUID, float] = {}
     deadline = time.monotonic() + 4
 
