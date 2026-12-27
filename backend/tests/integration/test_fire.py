@@ -38,7 +38,9 @@ def database_time(engine: Engine) -> datetime:
 @pytest.fixture
 def add_schedule(engine: Engine, queue_id: UUID) -> AddSchedule:
     """A function that adds a schedule, due a minute ago unless told otherwise."""
-    fire_all(engine)  # schedules left by other tests
+    # Those left by other tests. Firing them is not enough: they could come due again meanwhile.
+    with engine.begin() as connection:
+        connection.execute(delete(Schedule))
 
     def add(due: timedelta = timedelta(minutes=-1), **fields: Any) -> UUID:
         with engine.begin() as connection:
