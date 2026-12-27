@@ -1,0 +1,11 @@
+# Only what the image needs. Above all, this keeps .env out.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/alembic.ini
+!backend/migrations
+!backend/src
+!frontend
+frontend/node_modules
+frontend/dist
+**/__pycache__

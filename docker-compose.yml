@@ -1,7 +1,9 @@
 name: taskflow
 
 x-backend: &backend
-  build: ./backend
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
   image: taskflow-backend
   # Linux ignores SIGTERM for process 1 until Python has set up a handler. With a small init as
   # process 1, a container can also be stopped while it starts.

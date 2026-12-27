@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     dashboard_origins: str = (
         "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173"
     )
+    # The built dashboard. The image sets it; without it, the API serves no dashboard.
+    dashboard_dir: str = ""
     # Whose X-Forwarded-For header to believe, separated by commas.
     trusted_proxies: str = ""
     # Every worker watches every queue, so each one makes every pop a little slower.
