@@ -66,9 +66,21 @@ Run these in the API container, or as `uv run python -m taskflow.admin ...` from
 - Create an application: `docker compose exec api python -m taskflow.admin create-app shop`
 - Create a key: `docker compose exec api python -m taskflow.admin create-key shop ci --expires-in-days 90`. The key is shown once. Leave out the option for a key that never expires.
 - List keys: `docker compose exec api python -m taskflow.admin list-keys shop`
+- Disable and enable an application: `docker compose exec api python -m taskflow.admin disable-app shop`, or `enable-app`. See [below](#disabling-an-application)
 - Revoke a key, using the prefix from the list: `docker compose exec api python -m taskflow.admin revoke-key 0a1b2c3d4e5f`
 
 Clients send the key as `Authorization: Bearer <key>`.
+
+## Disabling an application
+
+`disable-app` stops an application without losing anything. Repeating it is harmless.
+
+- Once the command has returned, none of its jobs start and its keys are refused with `401`. Jobs that are already `running` carry on, and their results are stored.
+- Its other jobs wait. Delayed jobs and retries still come due, but they too only wait.
+- Its schedules create no jobs. One that was firing at that very moment may still create one, which then waits.
+- `enable-app` lets everything carry on. Waiting jobs run in their old order, within about 7 s. A schedule that came due meanwhile fires once, however many runs it missed. Paused queues stay paused.
+- Disabling locks the application and then all of its queues, so it waits for claims that have begun. A claim checks the application with its queue locked, in a query of its own: one merged into the locking query could see the state from before the wait.
+- Dispatch, workers and the scheduler also pass over disabled applications. That only saves work. The claim is what enforces it.
 
 ## Audit log
 
@@ -242,7 +254,7 @@ Redis keeps nothing on disk, and a worker can die just after it pops an ID. Eith
 
 ## Claiming
 
-A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue) or [full](#concurrency-limits), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
+A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue) or [full](#concurrency-limits) and that its application is not [disabled](#disabling-an-application), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
 
 - The same ID can turn up twice. The second claim finds the job already `running` and changes nothing.
 - Claims from one queue run one after another, because each locks the queue's row until it commits. A pause takes its turn among them. The lock is `FOR NO KEY UPDATE`: a plain `FOR UPDATE` would also block submissions.
@@ -315,7 +327,7 @@ Compose starts one worker, with the handlers in `backend/examples`. It mounts th
 
 To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
 
-- A worker serves every queue of every application that is not [paused](#pausing-a-queue), and re-reads the list every 5 s.
+- A worker serves every queue of every application that is neither [paused](#pausing-a-queue) nor [disabled](#disabling-an-application), and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message and [whether to retry](#retries). It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
 - Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.

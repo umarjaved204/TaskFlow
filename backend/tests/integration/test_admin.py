@@ -73,6 +73,8 @@ def test_mistakes_exit_with_1_and_one_plain_line(
         ["create-app", app_name],
         ["create-key", "nope", "k"],
         ["list-keys", "nope"],
+        ["disable-app", "nope"],
+        ["enable-app", "nope"],
         ["revoke-key", "nope"],
     ):
         assert main(argv) == 1
@@ -120,3 +122,16 @@ def test_hash_password_asks_twice(
         monkeypatch.setattr("getpass.getpass", Mock(side_effect=answers))
         assert main(["hash-password"]) == code
         assert bool(capsys.readouterr().out) is (code == 0)
+
+
+def test_disable_and_enable(
+    engine: Engine, app_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["create-key", app_name, "k"])
+    key = capsys.readouterr().out.strip()
+    # Repeating a command is harmless.
+    for command, works in (("disable-app", False), ("disable-app", False), ("enable-app", True)):
+        assert main([command, app_name]) == 0
+        assert capsys.readouterr().out == ""
+        with Session(engine) as session:
+            assert (authenticate(session, key) is not None) is works

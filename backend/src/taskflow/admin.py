@@ -14,7 +14,12 @@ from taskflow.config import Settings
 from taskflow.db.models import ApiKey
 from taskflow.domain.passwords import PasswordHash
 from taskflow.services.api_keys import create_key, list_keys, revoke_key
-from taskflow.services.applications import create_application
+from taskflow.services.applications import (
+    create_application,
+    disable_application,
+    enable_application,
+    find_application,
+)
 from taskflow.services.errors import ConflictError, NotFoundError
 
 ACTOR = "cli"
@@ -39,6 +44,13 @@ def _parser() -> argparse.ArgumentParser:
 
     command = commands.add_parser("create-app", help="create an application")
     command.add_argument("name", type=_name)
+
+    for name, text in (
+        ("disable-app", "refuse an application's keys and start none of its jobs"),
+        ("enable-app", "let a disabled application carry on"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("name", help="the application's name")
 
     command = commands.add_parser("create-key", help="create an API key and print it once")
     command.add_argument("application", help="the application's name")
@@ -86,6 +98,12 @@ def _run(session: Session, args: argparse.Namespace) -> list[str]:
     match args.command:
         case "create-app":
             return [str(create_application(session, args.name, actor=ACTOR).id)]
+        case "disable-app":
+            disable_application(session, find_application(session, args.name), actor=ACTOR)
+            return []
+        case "enable-app":
+            enable_application(session, find_application(session, args.name), actor=ACTOR)
+            return []
         case "create-key":
             days = args.expires_in_days
             expires_at = datetime.now(UTC) + timedelta(days=days) if days else None
