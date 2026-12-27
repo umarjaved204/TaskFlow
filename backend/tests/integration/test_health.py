@@ -6,6 +6,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from taskflow.api import health
+from taskflow.api.admin import applications, platform, resources
 from taskflow.api.admin import session as admin_session
 from taskflow.api.app import create_app
 from taskflow.api.v1 import jobs, queues
@@ -41,7 +42,16 @@ def test_losing_postgres_is_unavailable_but_still_alive(monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize(
     "router",
-    [health.router, queues.router, jobs.router, admin_session.sign_in_router, admin_session.router],
+    [
+        health.router,
+        queues.router,
+        jobs.router,
+        admin_session.sign_in_router,
+        admin_session.router,
+        applications.router,
+        resources.router,
+        platform.router,
+    ],
 )
 def test_routes_are_plain_def(router: APIRouter) -> None:
     """Database calls are synchronous, so an async route would block the event loop."""

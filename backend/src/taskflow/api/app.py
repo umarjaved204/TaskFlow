@@ -8,6 +8,7 @@ from anyio import to_thread
 from fastapi import Depends, FastAPI
 
 from taskflow.api import errors, health
+from taskflow.api.admin import applications, platform, resources
 from taskflow.api.admin import session as admin_session
 from taskflow.api.admin.auth import require_admin
 from taskflow.api.body_limit import BodyLimitMiddleware
@@ -69,7 +70,6 @@ def create_app() -> FastAPI:
     app.include_router(schedules.router, prefix="/api/v1")
     app.include_router(admin_session.sign_in_router, prefix="/api/admin/v1")
     # Admin routes go here, never next to the sign-in route: this is what protects them.
-    app.include_router(
-        admin_session.router, prefix="/api/admin/v1", dependencies=[Depends(require_admin)]
-    )
+    for router in (admin_session.router, applications.router, resources.router, platform.router):
+        app.include_router(router, prefix="/api/admin/v1", dependencies=[Depends(require_admin)])
     return app
