@@ -171,6 +171,33 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Schedule(Base):
+    __tablename__ = "schedules"
+    __table_args__ = (
+        UniqueConstraint("application_id", "name"),
+        # Both columns together, so a schedule cannot use another application's queue.
+        ForeignKeyConstraint(
+            ["queue_id", "application_id"], ["queues.id", "queues.application_id"]
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    application_id: Mapped[UUID]
+    queue_id: Mapped[UUID]
+    name: Mapped[str] = mapped_column(String(63))
+    cron: Mapped[str] = mapped_column(String(100))
+    timezone: Mapped[str] = mapped_column(String(64))
+    task: Mapped[str] = mapped_column(String(200))
+    payload: Mapped[Any] = mapped_column(JSONB)
+    # Null for the queue's own setting at the time of each run.
+    timeout_seconds: Mapped[int | None]
+    max_retries: Mapped[int | None]
+    priority: Mapped[int]
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # no next run then
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Worker(Base):
     __tablename__ = "workers"
 
