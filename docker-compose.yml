@@ -53,6 +53,12 @@ services:
 
   api:
     <<: *backend
+    environment:
+      <<: *backend-environment
+      # Without a value, these are passed on from .env only if they are set there.
+      TASKFLOW_ADMIN_PASSWORD_HASH:
+      TASKFLOW_DASHBOARD_ORIGINS:
+      TASKFLOW_TRUSTED_PROXIES:
     ports: ["127.0.0.1:8000:8000"]
     depends_on: &backend-depends-on
       migrate: { condition: service_completed_successfully }

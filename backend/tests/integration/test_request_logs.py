@@ -1,11 +1,8 @@
 import io
 import json
 import logging
-import os
-import socket
-import subprocess
-import sys
-import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -67,34 +64,12 @@ def test_an_unhandled_error_is_logged_with_the_id_the_client_got(
     assert KEY not in output.getvalue()
 
 
-def test_real_server_output_is_all_json_and_never_contains_the_key(tmp_path: Path) -> None:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    base = f"http://127.0.0.1:{port}"
-    log = tmp_path / "server.log"
-    with log.open("wb") as stream:
-        server = subprocess.Popen(
-            [sys.executable, "-m", "taskflow.api"],
-            env={**os.environ, "TASKFLOW_API_PORT": str(port)},
-            stdout=stream,
-            stderr=stream,
-        )
-        try:
-            deadline = time.monotonic() + 30
-            while True:
-                try:
-                    httpx2.get(f"{base}/healthz")
-                    break
-                except httpx2.TransportError:
-                    assert server.poll() is None, log.read_text()
-                    assert time.monotonic() < deadline, log.read_text()
-                    time.sleep(0.2)
-            ready = httpx2.get(f"{base}/readyz", params={"key": KEY}, headers=HEADERS)
-            missing = httpx2.post(f"{base}/nope", headers=HEADERS, json={"key": KEY})
-        finally:
-            server.terminate()
-            server.wait(timeout=10)
+def test_real_server_output_is_all_json_and_never_contains_the_key(
+    run_api: Callable[..., AbstractContextManager[tuple[str, Path]]],
+) -> None:
+    with run_api() as (base, log):
+        ready = httpx2.get(f"{base}/readyz", params={"key": KEY}, headers=HEADERS)
+        missing = httpx2.post(f"{base}/nope", headers=HEADERS, json={"key": KEY})
 
     output = log.read_text()
     assert (ready.status_code, missing.status_code) == (200, 404)

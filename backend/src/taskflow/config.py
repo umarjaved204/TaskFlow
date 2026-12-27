@@ -14,6 +14,14 @@ class Settings(BaseSettings):
     api_port: int = 8000
     # The database pool has a connection for each, so a request thread never waits for one.
     api_threads: int = Field(default=20, ge=1)
+    # From `taskflow.admin hash-password`. Without it, nobody can sign in to the dashboard.
+    admin_password_hash: SecretStr = SecretStr("")
+    # Where browsers open the dashboard, separated by commas.
+    dashboard_origins: str = (
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173"
+    )
+    # Whose X-Forwarded-For header to believe, separated by commas.
+    trusted_proxies: str = ""
     # Every worker watches every queue, so each one makes every pop a little slower.
     max_queues_per_application: int = Field(default=20, ge=1)
     max_schedules_per_application: int = Field(default=100, ge=1)

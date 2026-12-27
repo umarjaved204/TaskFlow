@@ -1,10 +1,17 @@
 import io
 import logging
+import os
+import socket
+import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -86,6 +93,42 @@ def output() -> Iterator[io.StringIO]:
 def client() -> Iterator[TestClient]:
     with TestClient(create_app()) as client:
         yield client
+
+
+@pytest.fixture
+def run_api(tmp_path: Path) -> Callable[..., AbstractContextManager[tuple[str, Path]]]:
+    """A function that runs the API as a real server, and gives its URL and its log file."""
+
+    @contextmanager
+    def run(**env: str) -> Iterator[tuple[str, Path]]:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        log = tmp_path / "server.log"
+        with log.open("wb") as stream:
+            server = subprocess.Popen(
+                [sys.executable, "-m", "taskflow.api"],
+                env={**os.environ, "TASKFLOW_API_PORT": str(port), **env},
+                stdout=stream,
+                stderr=stream,
+            )
+            try:
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        httpx2.get(f"{base}/healthz")
+                        break
+                    except httpx2.TransportError:
+                        assert server.poll() is None, log.read_text()
+                        assert time.monotonic() < deadline, log.read_text()
+                        time.sleep(0.2)
+                yield base, log
+            finally:
+                server.terminate()
+                server.wait(timeout=10)
+
+    return run
 
 
 @pytest.fixture
