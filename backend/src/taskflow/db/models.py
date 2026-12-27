@@ -105,8 +105,12 @@ class Job(Base):
         Index(None, "queue_id", "id"),
         # For the dispatcher, which takes the best pending jobs of each queue every second.
         Index("ix_jobs_pending", "queue_id", "score", postgresql_where=text("status = 'pending'")),
-        # For the scheduler, which looks for due retries every second.
-        Index("ix_jobs_retrying", "ready_at", postgresql_where=text("status = 'retrying'")),
+        # For the scheduler, which looks for due jobs every second.
+        Index(
+            "ix_jobs_waiting",
+            "ready_at",
+            postgresql_where=text("status IN ('scheduled', 'retrying')"),
+        ),
         # For the scheduler, which looks for expired leases every second.
         Index("ix_jobs_running", "lease_expires_at", postgresql_where=text("status = 'running'")),
         # For the scheduler, which goes through all queued jobs to repair Redis.
@@ -150,7 +154,8 @@ class Job(Base):
     # Both empty if the job was submitted without a key.
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
-    # When the next or current attempt could start: at submission, or when its retry was due.
+    # When the next or current attempt could start: at submission, at its run time, or when its
+    # retry was due.
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     priority: Mapped[int] = mapped_column(server_default=text("0"))
     # The job's place in its queue: the lowest runs first. Each priority level is worth a head start

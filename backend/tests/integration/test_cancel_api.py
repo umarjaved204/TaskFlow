@@ -51,7 +51,9 @@ def start(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim:
     return claimed
 
 
-@pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RETRYING])
+@pytest.mark.parametrize(
+    "status", [JobStatus.SCHEDULED, JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RETRYING]
+)
 def test_a_waiting_job_never_runs_after_a_cancel(
     engine: Engine,
     redis: Redis,

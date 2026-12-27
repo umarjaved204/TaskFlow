@@ -18,10 +18,10 @@ def transition(target: JobStatus) -> Update:
 def park(job_id: UUID) -> Update:
     """An UPDATE that makes a job pending again after a worker popped its ID but may not run it.
 
-    Two things differ from transition(PENDING). It leaves failed and retrying jobs alone, because
-    the ID may be outdated. And it matches pending jobs too, so that it waits for a dispatcher that
-    has pushed the ID and not yet marked the job. Otherwise the job would end up queued without an
-    ID in Redis.
+    Two things differ from transition(PENDING). It leaves failed, retrying and scheduled jobs
+    alone, because the ID may be outdated. And it matches pending jobs too, so that it waits for a
+    dispatcher that has pushed the ID and not yet marked the job. Otherwise the job would end up
+    queued without an ID in Redis.
     """
     return (
         update(Job)

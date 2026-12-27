@@ -2,6 +2,7 @@ from enum import StrEnum
 
 
 class JobStatus(StrEnum):
+    SCHEDULED = "scheduled"  # submitted for later, and waits until ready_at
     PENDING = "pending"  # ready to run, not in Redis yet
     QUEUED = "queued"  # its ID has been pushed to Redis
     RUNNING = "running"  # one attempt holds the lease
@@ -26,6 +27,7 @@ class AttemptOutcome(StrEnum):
 
 
 TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
+    JobStatus.SCHEDULED: frozenset({JobStatus.PENDING, JobStatus.CANCELLED}),
     # A worker can claim a job before the dispatcher has marked it queued.
     JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.CANCELLED}),
     # Back to pending if a worker finds that the queue is paused.

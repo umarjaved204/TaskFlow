@@ -8,14 +8,17 @@ BATCH_SIZE = 500
 
 
 def promote_batch(engine: Engine) -> int:
-    """Make retrying jobs pending once their backoff is over, and return how many there were.
+    """Make scheduled and retrying jobs pending once they are due, and return how many there were.
 
-    ready_at stays the time the retry was due. It decides the job's place in the queue.
+    ready_at stays the time the job was due. It decides the job's place in the queue.
     """
     with engine.begin() as connection:
         due = connection.scalars(
             select(Job.id)
-            .where(Job.status == JobStatus.RETRYING, Job.ready_at <= func.now())
+            .where(
+                Job.status.in_([JobStatus.SCHEDULED, JobStatus.RETRYING]),
+                Job.ready_at <= func.now(),
+            )
             .order_by(Job.ready_at)
             .limit(BATCH_SIZE)
             .with_for_update(skip_locked=True)  # another scheduler has those

@@ -34,7 +34,7 @@ if __name__ == "__main__":
     redis = connect_redis(settings)
 
     # These two have threads of their own, because they can take a while: many jobs may be lost at
-    # once, and the backlog may be long. Due retries and dispatch must not wait for them.
+    # once, and the backlog may be long. Due jobs and dispatch must not wait for them.
     reaper = Loop({"Reaping lost jobs": partial(reap_batch, engine)}, interval=SWEEP_SECONDS)
     Thread(target=reaper.run, name="reaper", daemon=True).start()
     reconciler = Loop(
@@ -46,8 +46,8 @@ if __name__ == "__main__":
 
     Loop(
         {
-            # First, so that a due retry is dispatched in the same sweep.
-            "Promoting retries": partial(promote_batch, engine),
+            # First, so that a due job is dispatched in the same sweep.
+            "Promoting due jobs": partial(promote_batch, engine),
             "Dispatch": partial(dispatch_batch, engine, redis),
         },
         interval=SWEEP_SECONDS,
