@@ -111,7 +111,7 @@ A client that gets no answer to a submission cannot tell whether the job was cre
 
 ## Dispatch
 
-A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, ordered by [score](#priorities). `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, up to 500 from each queue at a time, with one transaction per queue: lock the best `pending` rows, push their IDs, mark them `queued`, commit.
+A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, ordered by [score](#priorities). `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, up to 500 from each queue at a time, with one transaction per queue: lock the queue if it has a [limit](#concurrency-limits), lock the best `pending` rows, push their IDs, mark them `queued`, commit.
 
 - Keep the push before the mark. A crash in between only means the job is pushed again. The other way round, it could be `queued` without ever reaching Redis.
 - The API dispatches from its own thread after each submission, so a request never waits for Redis.
@@ -130,10 +130,23 @@ A job's `priority` is 0 to 9, and 0 by default. Within a queue, the job with the
 
 ## Changing a queue
 
-`PATCH /api/v1/queues/{name}` changes the default timeout and the [retry settings](#retries). Only the fields that are sent change. The name cannot change.
+`PATCH /api/v1/queues/{name}` changes the default timeout, the [concurrency limit](#concurrency-limits) and the [retry settings](#retries). Only the fields that are sent change. The name cannot change.
 
 - Jobs copy their timeout and `max_retries` when they are submitted, so existing jobs keep theirs.
 - Delays are read from the queue at each failure, so new ones apply from the next failure on. A job that is already `retrying` keeps its time.
+
+## Concurrency limits
+
+A queue's `concurrency_limit`, from 1 to 1000, is how many of its jobs can run at once, across all workers. `null`, the default, means no limit.
+
+- **The claim enforces it.** With the queue locked, it counts the running jobs. If the queue is full, the job is parked and the worker skips the queue for about a second, as for a [paused](#pausing-a-queue) one.
+- **Dispatch avoids refusals.** It pushes at most `limit - running - queued` jobs. It takes the same lock, so two dispatchers cannot fill the same room.
+- **When a job ends, its worker dispatches the next one.** If that fails, or the worker was lost, the scheduler's sweep does it within about a second.
+- Lowering the limit stops nothing that is running, and nothing starts until there is room. Raising it dispatches more at once.
+- Up to `limit` jobs are already in Redis, so a more urgent job that arrives later cannot overtake those.
+- If a worker dies between popping an ID and claiming the job, that job holds a place until the [next repair](#rebuilding-redis), up to about 30 s. With a limit of 1, the queue stands still until then.
+- The limit counts running jobs in Postgres. After a worker freezes, its old handler can overlap the new attempt for a moment.
+- The count uses the index `ix_jobs_active`, so it does not get slower with the backlog of other queues.
 
 ## Pausing a queue
 
@@ -156,7 +169,7 @@ Redis keeps nothing on disk, and a worker can die just after it pops an ID. Eith
 
 ## Claiming
 
-A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
+A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue) or [full](#concurrency-limits), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
 
 - The same ID can turn up twice. The second claim finds the job already `running` and changes nothing.
 - Claims from one queue run one after another, because each locks the queue's row until it commits. A pause takes its turn among them. The lock is `FOR NO KEY UPDATE`: a plain `FOR UPDATE` would also block submissions.

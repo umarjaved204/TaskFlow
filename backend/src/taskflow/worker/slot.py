@@ -13,6 +13,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from taskflow.broker import ready
 from taskflow.domain.states import JobStatus
 from taskflow.engine.claim import Claim, ClaimRefusedError, claim
+from taskflow.engine.dispatch import dispatch_queue
 from taskflow.engine.finish import RELEASED, Outcome, finish
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
@@ -66,6 +67,7 @@ class Slot:
         job = lease.claim
         with self._heartbeat.renewing(lease), log_context(job_id=job.job_id, attempt=job.attempt):
             logger.info("Job started", extra={"fields": {"task": job.task}})
+            status = None
             outcome = self._child.run(
                 job,
                 lambda: lease.is_over() or lease.cancel_requested or self._must_release(),
@@ -79,6 +81,9 @@ class Slot:
                 logger.info(_MESSAGES.get(status, "Job finished"), extra={"fields": fields})
             else:
                 logger.warning("The outcome was not recorded; this attempt may have lost the job")
+        if status is not None and job.limited and self._last_queue is not None:
+            # Fill the place it leaves now, not at the next sweep. If this fails, the sweep does it.
+            dispatch_queue(self._engine, self._redis, self._last_queue)
         return job, outcome
 
     def _finish(self, lease: Lease, outcome: Outcome) -> JobStatus | None:

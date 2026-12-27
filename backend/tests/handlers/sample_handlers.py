@@ -26,6 +26,14 @@ def sleep(payload: float, job_id: UUID, attempt: int) -> str:
     return "slept"
 
 
+@task("span")
+def span(payload: float, job_id: UUID, attempt: int) -> list[float]:
+    """Returns when it started and ended. All processes on a machine share this clock."""
+    started = time.monotonic()
+    time.sleep(payload)
+    return [started, time.monotonic()]
+
+
 @task("busy")
 def busy(payload: str | None, job_id: UUID, attempt: int) -> None:
     """Never ends. If given a file, keeps making it longer."""

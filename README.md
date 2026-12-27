@@ -75,10 +75,10 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 
 | Request | What it does |
 |---|---|
-| `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300) and [retry settings](docs/DEVELOPMENT.md#retries) |
+| `POST /api/v1/queues` | Create a queue: `name`, optional `default_timeout_seconds` (300), [`concurrency_limit`](docs/DEVELOPMENT.md#concurrency-limits) (1 to 1000, or no limit) and [retry settings](docs/DEVELOPMENT.md#retries) |
 | `GET /api/v1/queues` | List queues |
 | `GET /api/v1/queues/{name}` | Get one queue |
-| `PATCH /api/v1/queues/{name}` | [Change](docs/DEVELOPMENT.md#changing-a-queue) its timeout and retry settings. Fields you leave out stay as they are |
+| `PATCH /api/v1/queues/{name}` | [Change](docs/DEVELOPMENT.md#changing-a-queue) its timeout, concurrency limit and retry settings. Fields you leave out stay as they are |
 | `POST /api/v1/queues/{name}/pause` | [Pause](docs/DEVELOPMENT.md#pausing-a-queue) a queue: no more of its jobs start |
 | `POST /api/v1/queues/{name}/resume` | Let them start again |
 | `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600), `max_retries` (0 to 20) and [`priority`](docs/DEVELOPMENT.md#priorities) (0 to 9). With an `Idempotency-Key` header, sending it again is [safe](docs/DEVELOPMENT.md#idempotency-keys) |
