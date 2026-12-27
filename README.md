@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 3 of 6 (reliability) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. It has not been load tested and has had no security review yet; both come in Stage 6.
+**Status: Stage 4 of 6 (scheduling and queues) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. It has not been load tested and has had no security review yet; both come in Stage 6.
 
 | Part | Technology |
 |---|---|
@@ -48,6 +48,27 @@ These commands are for a POSIX shell; on Windows, use Git Bash. Compose starts o
    ```
 
 To run more workers: `docker compose up --detach --scale worker=3`. To write your own tasks, see [Handlers](docs/DEVELOPMENT.md#handlers).
+
+## Decide when jobs run
+
+- **Later.** Submit the job with a [`run_at`](docs/DEVELOPMENT.md#delayed-jobs) time.
+- **Again and again.** Create a [schedule](docs/DEVELOPMENT.md#recurring-schedules). This one runs at 09:30 on weekdays, Berlin time:
+
+  ```sh
+  curl http://127.0.0.1:8000/api/v1/schedules -H "Authorization: Bearer $KEY" \
+    --json '{"name": "greeting", "cron": "30 9 * * MON-FRI", "timezone": "Europe/Berlin",
+             "queue": "emails", "task": "hello", "payload": {"name": "Ada"}}'
+  ```
+
+- **Sooner.** Give the job a [`priority`](docs/DEVELOPMENT.md#priorities) from 0 to 9. Each level is a head start of one minute, so in a long backlog even priority 9 waits. Put urgent work in a queue of its own.
+- **Not too many at once.** Set a queue's [`concurrency_limit`](docs/DEVELOPMENT.md#concurrency-limits), for example to protect a service that the jobs call:
+
+  ```sh
+  curl -X PATCH http://127.0.0.1:8000/api/v1/queues/emails -H "Authorization: Bearer $KEY" \
+    --json '{"concurrency_limit": 3}'
+  ```
+
+- **Not now.** [Pause](docs/DEVELOPMENT.md#pausing-a-queue) the queue. Jobs are still accepted, and run after you resume it.
 
 ## When things go wrong
 

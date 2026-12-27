@@ -26,7 +26,7 @@ CI runs the same commands.
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
 
-End-to-end tests use the stack's real database. They stop, kill and pause its workers, leaving one running, and restart Redis and the scheduler. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
+End-to-end tests use the stack's real database. They stop, kill and pause its workers, stop and restart Redis, restart the scheduler and run a second one. At the end, one worker and one scheduler are left running. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
 
 ## Configuration
 
