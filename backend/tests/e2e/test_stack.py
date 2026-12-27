@@ -1,11 +1,13 @@
 """Tests of the running Compose stack, over HTTP.
 
-They start, stop, kill and pause its workers, and restart Redis and the scheduler.
+They start, stop, kill and pause its workers, stop and restart Redis, and restart the scheduler and
+run a second one.
 """
 
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -53,12 +55,16 @@ def eventually(check: Callable[[], bool], seconds: float = 60) -> None:
 
 
 def start_workers(count: int) -> set[str]:
+    return scale("worker", count)
+
+
+def scale(service: str, count: int) -> set[str]:
     """Leave this many running, and return their host names, which are short container IDs."""
     compose(
         *("up", "--detach", "--wait", "--no-deps", "--no-recreate"),
-        *("--scale", f"worker={count}", "worker"),
+        *("--scale", f"{service}={count}", service),
     )
-    hosts = {container[:12] for container in compose("ps", "--quiet", "worker").split()}
+    hosts = {container[:12] for container in compose("ps", "--quiet", service).split()}
     assert len(hosts) == count
     return hosts
 
@@ -81,6 +87,11 @@ def api() -> Iterator[Client]:
         )
         yield client
     start_workers(1)
+
+
+def create_queue(api: Client, name: str, **settings: object) -> None:
+    response = api.post("/queues", json={"name": name, **settings})
+    assert response.status_code == 201, response.text
 
 
 def submit(api: Client, task: str, payload: object, **fields: object) -> str:
@@ -248,3 +259,140 @@ def test_compose_restarts_a_scheduler_that_exits(api: Client) -> None:
     # Only a scheduler makes a failed job run again.
     job = wait_for(api, submit(api, "flaky", None), "completed", "failed")
     assert job["status"] == "completed", job
+
+
+@pytest.fixture(scope="module")
+def every_minute(api: Client) -> Iterator[datetime]:
+    """Two schedulers and a schedule that runs every minute. Returns its first run time.
+
+    It runs in the background of the tests below, and the last one looks at the result.
+    """
+    schedulers = scale("scheduler", 2)
+    create_queue(api, "minutes")
+    body = {
+        **{"name": "every-minute", "cron": "* * * * *", "queue": "minutes"},
+        **{"task": "hello", "payload": {"name": "Ada"}, "overlap": "allow"},
+    }
+    created = api.post("/schedules", json=body)
+    assert created.status_code == 201, created.text
+    try:
+        yield datetime.fromisoformat(created.json()["next_run_at"])
+        assert {c[:12] for c in compose("ps", "--quiet", "scheduler").split()} == schedulers
+    finally:
+        api.delete("/schedules/every-minute")  # or it would go on for ever
+        scale("scheduler", 1)
+
+
+def test_three_workers_respect_a_limit_of_two(api: Client, every_minute: datetime) -> None:
+    start_workers(3)
+    create_queue(api, "two", concurrency_limit=2)
+    ids = [submit(api, "sleep", {"seconds": 1}, queue="two") for _ in range(12)]
+    jobs = [wait_for(api, job_id, "completed", "failed") for job_id in ids]
+    assert {job["status"] for job in jobs} == {"completed"}
+    assert len({job["result"]["ran_on"] for job in jobs}) > 1  # not just one worker's doing
+    events = []
+    for job_id in ids:
+        [attempt] = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        events += [(attempt["started_at"], 1), (attempt["finished_at"], -1)]
+    running = most = 0
+    for _, change in sorted(events, key=lambda event: datetime.fromisoformat(event[0])):
+        running += change
+        most = max(most, running)
+    assert most == 2
+
+
+def test_a_queue_is_paused_with_jobs_waiting_and_resumed(api: Client) -> None:
+    start_workers(1)
+    create_queue(api, "pausing")
+    ids = [submit(api, "sleep", {"seconds": 1}, queue="pausing") for _ in range(24)]
+
+    def statuses() -> list[str]:
+        return [api.get(f"/jobs/{job_id}").json()["status"] for job_id in ids]
+
+    eventually(lambda: "running" in statuses())
+    assert api.post("/queues/pausing/pause").status_code == 200
+    eventually(lambda: "running" not in statuses())  # those that ran may finish
+    done = statuses().count("completed")
+    assert 0 < done < 24
+    time.sleep(3)
+    assert statuses().count("completed") == done
+    assert "running" not in statuses()
+    assert api.post("/queues/pausing/resume").status_code == 200
+    for job_id in ids:
+        assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
+        attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        assert [attempt["attempt"] for attempt in attempts] == [1]
+
+
+def test_a_small_queue_finishes_while_a_large_one_is_busy(api: Client) -> None:
+    start_workers(1)
+    create_queue(api, "large")
+    create_queue(api, "small")
+    large = [submit(api, "sleep", {"seconds": 0.2}, queue="large") for _ in range(300)]
+    small = [submit(api, "sleep", {"seconds": 0.2}, queue="small") for _ in range(10)]
+    for job_id in small:
+        assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
+    # The best score comes first, so this is the last of the large queue's jobs to start.
+    assert api.get(f"/jobs/{large[-1]}").json()["status"] in ("pending", "queued")
+    for job_id in large:
+        wait_for(api, job_id, "completed")
+
+
+def test_a_delayed_job_does_not_start_early(api: Client) -> None:
+    start_workers(1)
+    # From a time the database gave, so that this machine's clock does not matter.
+    now = datetime.fromisoformat(
+        api.get(f"/jobs/{submit(api, 'hello', {'name': 'Ada'})}").json()["created_at"]
+    )
+    run_at = now + timedelta(seconds=6)
+    job_id = submit(api, "hello", {"name": "Ada"}, run_at=run_at.isoformat())
+    assert api.get(f"/jobs/{job_id}").json()["status"] == "scheduled"
+    assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
+    [attempt] = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+    waited = datetime.fromisoformat(attempt["started_at"]) - run_at
+    assert timedelta(0) <= waited < timedelta(seconds=10)
+
+
+def test_new_jobs_use_the_changed_settings_of_a_queue(api: Client) -> None:
+    start_workers(1)
+    create_queue(api, "changing")
+    changed = api.patch("/queues/changing", json={"default_timeout_seconds": 1, "max_retries": 0})
+    assert changed.status_code == 200, changed.text
+    job = wait_for(api, submit(api, "sleep", {"seconds": 60}, queue="changing"), "failed")
+    assert (job["error_type"], job["timeout_seconds"], job["failure_count"]) == ("timeout", 1, 1)
+
+
+def test_a_limited_job_that_ends_while_redis_is_down_loses_nothing(api: Client) -> None:
+    start_workers(1)
+    create_queue(api, "single", concurrency_limit=1)
+    first = submit(api, "sleep", {"seconds": 8}, queue="single")
+    second = submit(api, "hello", {"name": "Ada"}, queue="single")
+    wait_for(api, first, "running")
+    compose("stop", "redis")
+    try:
+        assert api.get(f"/jobs/{first}").json()["status"] == "running"  # so it ends without Redis
+        assert wait_for(api, first, "completed", "failed")["status"] == "completed"
+        time.sleep(2)
+        assert api.get(f"/jobs/{second}").json()["status"] == "pending"
+    finally:
+        compose("start", "redis")
+    assert wait_for(api, second, "completed", "failed")["status"] == "completed"
+    for job_id in (first, second):
+        attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        assert [attempt["attempt"] for attempt in attempts] == [1]
+
+
+def test_two_schedulers_create_one_job_for_each_minute(api: Client, every_minute: datetime) -> None:
+    def runs() -> list[dict[str, Any]]:
+        """Oldest first."""
+        items: list[dict[str, Any]] = api.get("/jobs", params={"queue": "minutes"}).json()["items"]
+        return items[::-1]
+
+    eventually(lambda: len(runs()) >= 3, seconds=200)  # the first and two minutes more
+    found = runs()
+    assert [datetime.fromisoformat(job["scheduled_for"]) for job in found] == [
+        every_minute + timedelta(minutes=number) for number in range(len(found))
+    ]
+    for job in found:
+        assert job["schedule"] == "every-minute"
+        assert wait_for(api, job["id"], "completed", "failed")["status"] == "completed"

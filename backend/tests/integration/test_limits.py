@@ -1,4 +1,4 @@
-"""Concurrency limits, with real handlers and through the API."""
+"""Concurrency limits and score order, with real handlers and through the API."""
 
 import time
 from collections.abc import Callable, Iterator
@@ -85,7 +85,7 @@ def run_all(queue_id: UUID, worker_id: UUID, monkeypatch: pytest.MonkeyPatch) ->
     engine.dispose()
 
 
-def prepare(engine: Engine, queue_id: UUID, limit: int, seconds: float) -> None:
+def prepare(engine: Engine, queue_id: UUID, limit: int | None, seconds: float) -> None:
     """Limit the queue, and give its jobs mixed priorities and a handler that says when it ran."""
     with engine.begin() as connection:
         connection.execute(
@@ -136,6 +136,19 @@ def test_short_jobs_follow_each_other_at_once_and_in_score_order(
     assert run_all(4) < 10  # at one per second, it would be 20
     starts = [start for start, _ in spans(engine, queue_id)]
     assert starts == sorted(starts)
+
+
+def test_several_slots_start_a_mixed_backlog_in_score_order(
+    engine: Engine, queue_id: UUID, add_jobs: AddJobs, run_all: RunAll
+) -> None:
+    add_jobs(engine, queue_id, 200)
+    prepare(engine, queue_id, limit=None, seconds=0.05)
+    run_all(4)
+    starts = [start for start, _ in spans(engine, queue_id)]
+    places = sorted(range(200), key=lambda number: starts[number])
+    # Redis hands the IDs out in order, but a slot that is slow to start its job lets others pass.
+    # In the order of submission, most jobs would be further away than this.
+    assert max(abs(place - number) for place, number in enumerate(places)) <= 20
 
 
 def test_changing_the_limit_through_the_api(

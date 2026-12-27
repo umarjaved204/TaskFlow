@@ -115,6 +115,22 @@ def test_a_busy_queue_cannot_starve_the_others(
         assert set(served[:3]) == set(queues)  # one turn each, then only the busy one is left
 
 
+def test_ten_jobs_get_through_beside_a_thousand(
+    engine: Engine,
+    redis: Redis,
+    worker_id: UUID,
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+) -> None:
+    large, small = new_queue(), new_queue()
+    add_jobs(engine, large, 1000)
+    ids = add_jobs(engine, small, 10)  # younger than all of those
+    dispatch_all(engine, redis)
+    slot = idle_slot(engine, redis, worker_id)
+    claims = [slot.next_job([large, small]) for _ in range(20)]
+    assert ids <= {str(lease.claim.job_id) for lease in claims if lease is not None}
+
+
 def test_rotation_survives_queues_coming_and_going(
     engine: Engine,
     redis: Redis,
