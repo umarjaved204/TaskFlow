@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus
+from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus, Overlap
 
 ERROR_TYPE_LENGTH = 200
 ERROR_MESSAGE_LENGTH = 2000
@@ -137,6 +137,15 @@ class Job(Base):
             unique=True,
             postgresql_where=text("schedule_id IS NOT NULL"),
         ),
+        # For the overlap rule of schedules, however many finished jobs they have.
+        Index(
+            "ix_jobs_schedule_unfinished",
+            "schedule_id",
+            postgresql_where=text(
+                "schedule_id IS NOT NULL"
+                " AND status IN ('scheduled', 'pending', 'queued', 'running', 'retrying')"
+            ),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -206,6 +215,7 @@ class Schedule(Base):
     timeout_seconds: Mapped[int | None]
     max_retries: Mapped[int | None]
     priority: Mapped[int]
+    overlap: Mapped[Overlap] = mapped_column(_one_of(Overlap, "overlap"))
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # no next run then
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

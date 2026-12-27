@@ -147,9 +147,7 @@ A job submitted with `run_at` does not start before that time. Until then it is 
 
 ## Recurring schedules
 
-**Schedules can be defined, but they do not create jobs yet.** That is the next step of Stage 4.
-
-A schedule holds a cron expression, a timezone and the job to run:
+A schedule holds a cron expression, a timezone and the job to run. Each time it is due, the scheduler creates that job.
 
 ```json
 {"name": "daily-report", "cron": "30 9 * * MON-FRI", "timezone": "Europe/Berlin", "queue": "emails", "task": "report"}
@@ -160,8 +158,13 @@ A schedule holds a cron expression, a timezone and the job to run:
 - `next_run(...)` in `taskflow/domain/cron.py` works out the times, with the library `cronsim`. `next_run_at` shows the next one.
 - When the clocks go forward, a run at a fixed time that does not exist that day happens right after the gap. When they go back, a run in the repeated hour happens once. If the minute or hour field starts with `*`, as in `*/15 * * * *`, the schedule follows elapsed time instead.
 - Known gap: where the clocks change by half an hour, which today is only Lord Howe Island, such an interval can miss one run on that day.
+- **Overlap.** If a run is due while an earlier job of the schedule is unfinished, in any state including `retrying`, that run is skipped and logged. Set `overlap` to `allow` to run both. Retrying a failed job by hand can still overlap a later run.
+- **Late runs.** After downtime a schedule fires once, however many runs it missed. That job's `scheduled_for` is the first time that was missed, and its `ready_at` is when it was created, so it cannot jump the queue.
+- Jobs show the `schedule` that made them and the `scheduled_for` time. Handlers do not receive these.
+- `fire_batch(...)` in `taskflow/engine/fire.py` looks for due schedules every second. One transaction creates the job and sets the next time. With several schedulers, the first one locks the schedule and the others skip it. A unique index on the schedule and `scheduled_for` is a second guard.
+- A schedule that cannot fire does not hold up the others. The scheduler logs `Firing schedules failed` with its ID in the traceback, once per outage, and keeps trying.
 - A paused schedule has no `next_run_at`. Resuming works out the next run from that moment, so missed runs are not made up. Repeating either is harmless.
-- A schedule cannot be changed. Delete it and create it again; its jobs stay.
+- A schedule cannot be changed. Delete it and create it again. Its jobs stay, and those that wait still run, but their `schedule` becomes null.
 - `timeout_seconds` and `max_retries` are null unless the schedule sets them. Its jobs then take the queue's settings at the time of each run.
 
 ## Changing a queue

@@ -1,11 +1,15 @@
+import logging
 from uuid import UUID
 
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Queue, Schedule
+from taskflow.db.models import Job, Queue, Schedule
 from taskflow.domain.cron import next_run
+from taskflow.domain.states import UNFINISHED, Overlap
 from taskflow.engine.submit import insert_job
+
+logger = logging.getLogger(__name__)
 
 
 def fire_batch(engine: Engine) -> int:
@@ -34,7 +38,10 @@ def fire_batch(engine: Engine) -> int:
 
 
 def _fire(session: Session, schedule_id: UUID) -> bool:
-    """Create the job for the run that is due and set the next time, both or neither."""
+    """Create the job for the run that is due and set the next time, both or neither.
+
+    The run is skipped if an earlier job is unfinished, unless the schedule allows that.
+    """
     schedule = session.scalar(
         select(Schedule)
         .where(Schedule.id == schedule_id, Schedule.next_run_at <= func.now())
@@ -42,18 +49,23 @@ def _fire(session: Session, schedule_id: UUID) -> bool:
     )
     if schedule is None:
         return False
-    # No run_at: a late run must not get an old ready_at, or it would jump the queue.
-    insert_job(
-        session,
-        session.get_one(Queue, schedule.queue_id),
-        task=schedule.task,
-        payload=schedule.payload,
-        timeout_seconds=schedule.timeout_seconds,
-        max_retries=schedule.max_retries,
-        priority=schedule.priority,
-        schedule_id=schedule.id,
-        scheduled_for=schedule.next_run_at,
-    )
+    unfinished = select(exists().where(Job.schedule_id == schedule.id, Job.status.in_(UNFINISHED)))
+    if schedule.overlap is Overlap.SKIP and session.scalar(unfinished):
+        fields = {"schedule_id": schedule.id, "scheduled_for": schedule.next_run_at}
+        logger.info("Skipped a run: an earlier job is unfinished", extra={"fields": fields})
+    else:
+        # No run_at: a late run must not get an old ready_at, or it would jump the queue.
+        insert_job(
+            session,
+            session.get_one(Queue, schedule.queue_id),
+            task=schedule.task,
+            payload=schedule.payload,
+            timeout_seconds=schedule.timeout_seconds,
+            max_retries=schedule.max_retries,
+            priority=schedule.priority,
+            schedule_id=schedule.id,
+            scheduled_for=schedule.next_run_at,
+        )
     # From now, not from the run that was due, so that runs missed meanwhile are not made up.
     now = session.execute(select(func.now())).scalar_one()
     schedule.next_run_at = next_run(schedule.cron, schedule.timezone, now)

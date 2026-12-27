@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from taskflow.db.models import Queue, Schedule
 from taskflow.domain.cron import next_run
 from taskflow.domain.json_values import check_size
+from taskflow.domain.states import Overlap
 from taskflow.services.applications import lock_application
 from taskflow.services.errors import ConflictError, NotFoundError, ScheduleLimitError
 from taskflow.services.queues import get_queue
@@ -25,6 +26,7 @@ _SUMMARY = (
     Schedule.timeout_seconds,
     Schedule.max_retries,
     Schedule.priority,
+    Schedule.overlap,
     Schedule.next_run_at,
     Schedule.paused_at,
     Schedule.created_at,
@@ -44,6 +46,7 @@ def create_schedule(
     timeout_seconds: int | None,
     max_retries: int | None,
     priority: int,
+    overlap: Overlap,
     limit: int,
 ) -> ScheduleRow:
     """The payload must already have passed check_json, and the cron expression next_run."""
@@ -68,6 +71,7 @@ def create_schedule(
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
             priority=priority,
+            overlap=overlap,
             next_run_at=next_run(cron, timezone, _now(session)),
         )
     )

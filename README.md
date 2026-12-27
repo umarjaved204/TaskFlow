@@ -87,7 +87,7 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job, and how it ended |
 | `POST /api/v1/jobs/{id}/cancel` | [Cancel](docs/DEVELOPMENT.md#cancelling) a job. `200` if it is cancelled, `202` if it is running and will be stopped |
 | `POST /api/v1/jobs/{id}/retry` | [Run a failed job again](docs/DEVELOPMENT.md#failed-jobs), with all of its retries |
-| `POST /api/v1/schedules` | Create a [recurring schedule](docs/DEVELOPMENT.md#recurring-schedules): `name`, `cron`, optional `timezone` (UTC), and the same fields as a job except `run_at` |
+| `POST /api/v1/schedules` | Create a [recurring schedule](docs/DEVELOPMENT.md#recurring-schedules): `name`, `cron`, optional `timezone` (UTC) and `overlap` (`skip` or `allow`), and the same fields as a job except `run_at` |
 | `GET /api/v1/schedules` | List schedules |
 | `GET /api/v1/schedules/{name}` | Get one schedule, with its payload and `next_run_at` |
 | `POST /api/v1/schedules/{name}/pause`, `/resume` | Pause it, or carry on from now |

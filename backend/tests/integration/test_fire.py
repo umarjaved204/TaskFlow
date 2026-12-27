@@ -1,5 +1,6 @@
 """Creating jobs from schedules that are due."""
 
+import io
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ from sqlalchemy import Engine, delete, func, insert, select, update
 
 from taskflow.db.models import Job, Queue, Schedule
 from taskflow.domain.cron import InvalidCronError
+from taskflow.domain.states import UNFINISHED, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.engine.fire import fire_batch
 
@@ -50,6 +52,7 @@ def add_schedule(engine: Engine, queue_id: UUID) -> AddSchedule:
                 "task": "t",
                 "payload": {"a": 1},
                 "priority": 0,
+                "overlap": "skip",
                 "next_run_at": func.now() + due,
                 **fields,
             }
@@ -201,6 +204,32 @@ def test_a_schedule_that_cannot_fire_does_not_hold_up_the_others(
     finally:
         with engine.begin() as connection:
             connection.execute(delete(Schedule).where(Schedule.id == broken))
+
+
+@pytest.mark.parametrize("overlap", ["skip", "allow"])
+@pytest.mark.parametrize("status", JobStatus)
+def test_whether_an_earlier_job_prevents_a_run(
+    engine: Engine,
+    add_schedule: AddSchedule,
+    output: io.StringIO,
+    status: JobStatus,
+    overlap: str,
+) -> None:
+    schedule_id = add_schedule(overlap=overlap)
+    fire_all(engine)
+    [first] = jobs_of(engine, schedule_id)
+    with engine.begin() as connection:
+        connection.execute(update(Job).where(Job.id == first.id).values(status=status))
+        connection.execute(
+            update(Schedule).where(Schedule.id == schedule_id).values(next_run_at=func.now())
+        )
+    fire_all(engine)
+    skipped = overlap == "skip" and status in UNFINISHED
+    assert len(jobs_of(engine, schedule_id)) == (1 if skipped else 2)
+    assert ("Skipped a run" in output.getvalue()) == skipped
+    following = next_run_at(engine, schedule_id)  # either way, it goes on to the next time
+    assert following is not None
+    assert following > database_time(engine)
 
 
 def test_the_scheduler_process_fires_and_dispatches(

@@ -12,6 +12,7 @@ from taskflow.api.errors import ErrorBody
 from taskflow.api.v1.jobs import JobSpec
 from taskflow.api.v1.queues import NAME_PATTERN
 from taskflow.domain.cron import next_run
+from taskflow.domain.states import Overlap
 from taskflow.services import schedules
 
 router = APIRouter(
@@ -48,6 +49,11 @@ class ScheduleCreate(JobSpec):
     timezone: Annotated[str, AfterValidator(_check_timezone)] = Field(
         default="UTC", examples=["Europe/Berlin"], description="The IANA timezone the cron is in"
     )
+    overlap: Overlap = Field(
+        default=Overlap.SKIP,
+        description="If a run is due while an earlier job of the schedule is unfinished: skip that "
+        "run, or allow both",
+    )
 
 
 class ScheduleSummary(BaseModel):
@@ -61,6 +67,7 @@ class ScheduleSummary(BaseModel):
     timeout_seconds: int | None = Field(description="Null for the queue's setting")
     max_retries: int | None = Field(description="Null for the queue's setting")
     priority: int
+    overlap: Overlap
     next_run_at: datetime | None = Field(description="Null while the schedule is paused")
     paused_at: datetime | None
     created_at: datetime

@@ -62,6 +62,7 @@ def test_create_get_and_list(engine: Engine, client: TestClient, app: Headers) -
         "timeout_seconds": None,
         "max_retries": None,
         "priority": 0,
+        "overlap": "skip",
         "paused_at": None,
     }
     assert client.get(f"{URL}/s", headers=app).json() == created.json()
@@ -73,6 +74,7 @@ def test_create_get_and_list(engine: Engine, client: TestClient, app: Headers) -
         "timeout_seconds": 5,
         "max_retries": 0,
         "priority": 9,
+        "overlap": "allow",
     }
     other = create(client, app, name="a", **chosen).json()
     assert chosen.items() <= other.items()
@@ -172,6 +174,7 @@ def test_another_applications_schedule_and_queue_are_invisible(
         ("timezone", ""),
         ("name", "Has Capitals"),
         ("priority", 10),
+        ("overlap", "queue"),
         ("payload", "nul \0"),
         ("run_at", "2027-01-01T00:00:00Z"),
     ],

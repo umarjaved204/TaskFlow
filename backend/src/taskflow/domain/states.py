@@ -12,6 +12,18 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+# A failed job counts as finished, although a client can ask to run it again.
+FINISHED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
+UNFINISHED = frozenset(JobStatus) - FINISHED
+
+
+class Overlap(StrEnum):
+    """What a schedule does when it is due and one of its jobs is unfinished."""
+
+    SKIP = "skip"  # leave this run out
+    ALLOW = "allow"  # create another job
+
+
 class FailureReason(StrEnum):
     """Why a failed job is not retried."""
 
