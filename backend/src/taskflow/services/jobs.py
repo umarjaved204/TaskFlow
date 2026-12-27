@@ -3,13 +3,13 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, Row, and_, case, func, literal, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Row, and_, func, select, update
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Job, JobAttempt, Queue
+from taskflow.db.models import Job, JobAttempt, Queue, Schedule
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
+from taskflow.engine.submit import insert_job
 from taskflow.engine.transitions import transition
 from taskflow.services.errors import ConflictError, IdempotencyKeyReusedError, NotFoundError
 from taskflow.services.queues import get_queue
@@ -28,6 +28,8 @@ _SUMMARY = (
     Job.failure_count,
     Job.failure_reason,
     Job.cancel_requested_at,
+    Schedule.name.label("schedule"),
+    Job.scheduled_for,
     Job.ready_at,
     Job.created_at,
 )
@@ -54,32 +56,17 @@ def submit_job(
     """
     check_size(payload)
     target = get_queue(session, application_id, queue)
-    due = literal(run_at, DateTime(timezone=True))
-    # If another request is creating a job with this key, this waits until it commits or rolls back.
-    new_id = session.scalar(
-        insert(Job)
-        .values(
-            application_id=application_id,
-            queue_id=target.id,
-            task=task,
-            payload=payload,
-            # By the database's clock, like everything that decides when a job starts.
-            status=case(
-                (due > func.now(), literal(JobStatus.SCHEDULED, Job.status.type)),
-                else_=literal(JobStatus.PENDING, Job.status.type),
-            ),
-            ready_at=func.greatest(due, func.now()),  # which ignores a null
-            timeout_seconds=timeout_seconds or target.default_timeout_seconds,
-            max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
-            priority=priority,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-        )
-        .on_conflict_do_nothing(
-            index_elements=[Job.application_id, Job.idempotency_key],
-            index_where=Job.idempotency_key.is_not(None),
-        )
-        .returning(Job.id)
+    new_id = insert_job(
+        session,
+        target,
+        task=task,
+        payload=payload,
+        timeout_seconds=timeout_seconds,
+        max_retries=max_retries,
+        priority=priority,
+        run_at=run_at,
+        idempotency_key=idempotency_key,
+        request_hash=request_hash,
     )
     if new_id is not None:
         return get_job(session, application_id, new_id), True
@@ -100,6 +87,7 @@ def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
     row = session.execute(
         select(*_SUMMARY, Job.payload, Job.result, JobAttempt.error_type, JobAttempt.error_message)
         .join(Queue, Queue.id == Job.queue_id)
+        .outerjoin(Schedule, Schedule.id == Job.schedule_id)
         # The latest attempt. There is none until a worker claims the job.
         .outerjoin(JobAttempt, and_(JobAttempt.job_id == Job.id, JobAttempt.attempt == Job.attempt))
         .where(Job.id == job_id, Job.application_id == application_id)
@@ -173,6 +161,7 @@ def list_jobs(
     query = (
         select(*_SUMMARY)
         .join(Queue, Queue.id == Job.queue_id)
+        .outerjoin(Schedule, Schedule.id == Job.schedule_id)
         .where(Job.application_id == application_id)
         .order_by(Job.id.desc())
         .limit(limit)

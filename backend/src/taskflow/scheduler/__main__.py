@@ -7,6 +7,7 @@ from threading import Thread
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
 from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.fire import fire_batch
 from taskflow.engine.loop import Loop
 from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
@@ -46,7 +47,8 @@ if __name__ == "__main__":
 
     Loop(
         {
-            # First, so that a due job is dispatched in the same sweep.
+            # These two first, so that their jobs are dispatched in the same sweep.
+            "Firing schedules": partial(fire_batch, engine),
             "Promoting due jobs": partial(promote_batch, engine),
             "Dispatch": partial(dispatch_batch, engine, redis),
         },

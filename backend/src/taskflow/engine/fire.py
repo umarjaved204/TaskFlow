@@ -1,0 +1,60 @@
+from uuid import UUID
+
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from taskflow.db.models import Queue, Schedule
+from taskflow.domain.cron import next_run
+from taskflow.engine.submit import insert_job
+
+
+def fire_batch(engine: Engine) -> int:
+    """Handle every schedule that is due, and return how many there were.
+
+    Each has a transaction of its own, so one that cannot fire does not hold up the others.
+    """
+    with engine.connect() as connection:
+        due = connection.scalars(
+            select(Schedule.id)
+            .where(Schedule.next_run_at <= func.now())
+            .order_by(Schedule.next_run_at)
+        ).all()
+    fired, failure = 0, None
+    for schedule_id in due:
+        with engine.connect() as connection:  # if this fails, Postgres is away, so give up
+            try:
+                with Session(connection) as session, session.begin():
+                    fired += _fire(session, schedule_id)
+            except Exception as error:
+                error.add_note(f"Schedule {schedule_id}")
+                failure = failure or error
+    if failure is not None:
+        raise failure
+    return fired
+
+
+def _fire(session: Session, schedule_id: UUID) -> bool:
+    """Create the job for the run that is due and set the next time, both or neither."""
+    schedule = session.scalar(
+        select(Schedule)
+        .where(Schedule.id == schedule_id, Schedule.next_run_at <= func.now())
+        .with_for_update(skip_locked=True)  # another scheduler has it
+    )
+    if schedule is None:
+        return False
+    # No run_at: a late run must not get an old ready_at, or it would jump the queue.
+    insert_job(
+        session,
+        session.get_one(Queue, schedule.queue_id),
+        task=schedule.task,
+        payload=schedule.payload,
+        timeout_seconds=schedule.timeout_seconds,
+        max_retries=schedule.max_retries,
+        priority=schedule.priority,
+        schedule_id=schedule.id,
+        scheduled_for=schedule.next_run_at,
+    )
+    # From now, not from the run that was due, so that runs missed meanwhile are not made up.
+    now = session.execute(select(func.now())).scalar_one()
+    schedule.next_run_at = next_run(schedule.cron, schedule.timezone, now)
+    return True

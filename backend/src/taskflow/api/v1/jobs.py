@@ -116,6 +116,12 @@ class JobSummary(BaseModel):
     cancel_requested_at: datetime | None = Field(
         description="A running job stops within seconds of this, unless it completes first"
     )
+    schedule: str | None = Field(
+        description="The schedule that created the job; null if a client did, or if it was deleted"
+    )
+    scheduled_for: datetime | None = Field(
+        description="The run time of the schedule that this job is for"
+    )
     ready_at: datetime = Field(
         description="When the job could start, or can: its run_at, or when its retry is due"
     )

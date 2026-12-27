@@ -129,6 +129,14 @@ class Job(Base):
             unique=True,
             postgresql_where=text("idempotency_key IS NOT NULL"),
         ),
+        # Makes sure that a schedule creates one job per run time, however many schedulers race.
+        Index(
+            "ix_jobs_schedule_run",
+            "schedule_id",
+            "scheduled_for",
+            unique=True,
+            postgresql_where=text("schedule_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -154,6 +162,11 @@ class Job(Base):
     # Both empty if the job was submitted without a key.
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Both empty if a client submitted the job. Deleting the schedule empties only the first.
+    schedule_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("schedules.id", ondelete="SET NULL")
+    )
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the next or current attempt could start: at submission, at its run time, or when its
     # retry was due.
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
