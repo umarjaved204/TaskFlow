@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from taskflow.api import errors, health
 from taskflow.api.body_limit import BodyLimitMiddleware
 from taskflow.api.request_log import RequestLogMiddleware
-from taskflow.api.v1 import jobs, queues
+from taskflow.api.v1 import jobs, queues, schedules
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
 from taskflow.engine.dispatch import dispatch_batch
@@ -46,4 +46,5 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(queues.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+    app.include_router(schedules.router, prefix="/api/v1")
     return app

@@ -16,3 +16,9 @@ class QueueLimitError(ConflictError):
     """The application already has as many queues as it may have."""
 
     code = "queue_limit_reached"
+
+
+class ScheduleLimitError(ConflictError):
+    """The application already has as many schedules as it may have."""
+
+    code = "schedule_limit_reached"

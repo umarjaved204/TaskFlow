@@ -1,3 +1,6 @@
+from uuid import UUID
+
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,3 +21,16 @@ def create_application(session: Session, name: str, *, actor: str) -> Applicatio
         )
     )
     return application
+
+
+def lock_application(session: Session, application_id: UUID) -> None:
+    """Let one request at a time count what the application has and add to it.
+
+    Otherwise two could both see room for one more. The lock does not hold up inserts that only
+    refer to the application, such as a new API key.
+    """
+    session.execute(
+        select(Application.id)
+        .where(Application.id == application_id)
+        .with_for_update(key_share=True)
+    )

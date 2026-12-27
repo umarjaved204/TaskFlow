@@ -61,7 +61,9 @@ RunAt = Annotated[
 ]
 
 
-class JobSubmit(BaseModel):
+class JobSpec(BaseModel):
+    """What to run, and how. Submitted jobs and schedules have this in common."""
+
     model_config = ConfigDict(extra="forbid")
 
     queue: str = Field(pattern=NAME_PATTERN, examples=["emails"])
@@ -86,6 +88,9 @@ class JobSubmit(BaseModel):
         description="Each level lets the job overtake jobs of its queue that have waited up to "
         "60 seconds longer",
     )
+
+
+class JobSubmit(JobSpec):
     run_at: RunAt | None = Field(
         default=None,
         description="Do not start the job before this time. It needs a UTC offset and can be up "

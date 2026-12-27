@@ -4,7 +4,8 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Application, Queue
+from taskflow.db.models import Queue
+from taskflow.services.applications import lock_application
 from taskflow.services.errors import ConflictError, NotFoundError, QueueLimitError
 
 
@@ -21,13 +22,7 @@ def create_queue(
     concurrency_limit: int | None,
     limit: int,
 ) -> Queue:
-    # One create at a time per application, or two could both see room for one more. The lock does
-    # not hold up inserts that only refer to the application, such as a new API key.
-    session.execute(
-        select(Application.id)
-        .where(Application.id == application_id)
-        .with_for_update(key_share=True)
-    )
+    lock_application(session, application_id)
     names = session.scalars(select(Queue.name).where(Queue.application_id == application_id)).all()
     if name in names:
         raise ConflictError(f"A queue named {name!r} already exists.")

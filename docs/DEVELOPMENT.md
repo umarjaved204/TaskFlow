@@ -40,6 +40,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
+| `TASKFLOW_MAX_SCHEDULES_PER_APPLICATION` | API | Default 100. Lowering it removes nothing; it only stops new schedules |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
@@ -143,6 +144,25 @@ A job submitted with `run_at` does not start before that time. Until then it is 
 - With an [idempotency key](#idempotency-keys), the same moment written with another offset still matches.
 - `run_at` cannot be changed. [Cancel](#cancelling) the job and submit a new one.
 - Without a running scheduler, delayed jobs wait. They run once one is back.
+
+## Recurring schedules
+
+**Schedules can be defined, but they do not create jobs yet.** That is the next step of Stage 4.
+
+A schedule holds a cron expression, a timezone and the job to run:
+
+```json
+{"name": "daily-report", "cron": "30 9 * * MON-FRI", "timezone": "Europe/Berlin", "queue": "emails", "task": "report"}
+```
+
+- The five fields are minute, hour, day of the month, month and weekday. There is no field for seconds, so a schedule runs once a minute at most. An expression that never comes due, such as `0 0 30 2 *`, is refused.
+- If either the day of the month or the weekday starts with `*`, both must match. Otherwise one is enough: `0 0 1 * MON` runs on the 1st and on every Monday.
+- `next_run(...)` in `taskflow/domain/cron.py` works out the times, with the library `cronsim`. `next_run_at` shows the next one.
+- When the clocks go forward, a run at a fixed time that does not exist that day happens right after the gap. When they go back, a run in the repeated hour happens once. If the minute or hour field starts with `*`, as in `*/15 * * * *`, the schedule follows elapsed time instead.
+- Known gap: where the clocks change by half an hour, which today is only Lord Howe Island, such an interval can miss one run on that day.
+- A paused schedule has no `next_run_at`. Resuming works out the next run from that moment, so missed runs are not made up. Repeating either is harmless.
+- A schedule cannot be changed. Delete it and create it again; its jobs stay.
+- `timeout_seconds` and `max_retries` are null unless the schedule sets them. Its jobs then take the queue's settings at the time of each run.
 
 ## Changing a queue
 
@@ -334,7 +354,7 @@ Every API error has the same shape. `code` is for programs, `message` is for peo
 {"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
 ```
 
-Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` for one queue too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` or `schedule_limit_reached` for one too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
 
 ## Health endpoints
 
