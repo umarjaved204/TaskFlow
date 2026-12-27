@@ -11,6 +11,7 @@ from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
 from taskflow.engine.submit import insert_job
 from taskflow.engine.transitions import transition
+from taskflow.services import audit
 from taskflow.services.errors import ConflictError, IdempotencyKeyReusedError, NotFoundError
 from taskflow.services.queues import get_queue
 
@@ -109,23 +110,29 @@ def _lock(session: Session, application_id: UUID, job_id: UUID) -> JobStatus:
     return status
 
 
-def cancel_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
+def cancel_job(session: Session, application_id: UUID, job_id: UUID, *, actor: str) -> JobRow:
     """Cancel a job that is waiting, or ask the worker of a running one to stop it."""
     status = _lock(session, application_id, job_id)
     if status in (JobStatus.COMPLETED, JobStatus.FAILED):
         raise ConflictError(f"The job has already {status}.")
     if status is not JobStatus.CANCELLED:
         # The first request counts. Its ID may stay in Redis: a cancelled job cannot be claimed.
-        change = update(Job) if status is JobStatus.RUNNING else transition(JobStatus.CANCELLED)
-        session.execute(
-            change.where(Job.id == job_id).values(
-                cancel_requested_at=func.coalesce(Job.cancel_requested_at, func.now())
-            )
+        change = (
+            update(Job).where(Job.cancel_requested_at.is_(None))
+            if status is JobStatus.RUNNING
+            else transition(JobStatus.CANCELLED)
         )
+        changed = session.scalar(
+            change.where(Job.id == job_id).values(cancel_requested_at=func.now()).returning(Job.id)
+        )
+        if changed is not None:
+            audit.record(
+                session, application_id, actor=actor, action="job.cancel", target=f"job:{job_id}"
+            )
     return get_job(session, application_id, job_id)
 
 
-def retry_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
+def retry_job(session: Session, application_id: UUID, job_id: UUID, *, actor: str) -> JobRow:
     """Run a failed job again, with all of its retries. Its attempts stay in its history."""
     status = _lock(session, application_id, job_id)
     if status is not JobStatus.FAILED:
@@ -135,6 +142,7 @@ def retry_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
         .where(Job.id == job_id)
         .values(failure_count=0, failure_reason=None, ready_at=func.now())
     )
+    audit.record(session, application_id, actor=actor, action="job.retry", target=f"job:{job_id}")
     return get_job(session, application_id, job_id)
 
 

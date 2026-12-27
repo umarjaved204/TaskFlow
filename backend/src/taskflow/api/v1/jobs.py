@@ -16,7 +16,7 @@ from pydantic import (
 )
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1.queues import NAME_PATTERN
 from taskflow.domain.json_values import check_json
@@ -259,11 +259,15 @@ def list_attempts(
     },
 )
 def cancel_job(
-    request: Request, response: Response, application_id: CurrentApplication, job_id: UUID
+    request: Request,
+    response: Response,
+    application_id: CurrentApplication,
+    actor: CurrentActor,
+    job_id: UUID,
 ) -> JobOut:
     """Cancel a job. One that is waiting will never run. Repeating this is harmless."""
     with Session(request.app.state.engine) as session, session.begin():
-        job = JobOut.model_validate(jobs.cancel_job(session, application_id, job_id))
+        job = JobOut.model_validate(jobs.cancel_job(session, application_id, job_id, actor=actor))
     if job.status is JobStatus.RUNNING:
         response.status_code = 202
     return job
@@ -273,9 +277,11 @@ def cancel_job(
     "/{job_id}/retry",
     responses={409: {"model": ErrorBody, "description": "The job has not failed"}},
 )
-def retry_job(request: Request, application_id: CurrentApplication, job_id: UUID) -> JobOut:
+def retry_job(
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, job_id: UUID
+) -> JobOut:
     """Run a failed job again, with all of its retries."""
     with Session(request.app.state.engine) as session, session.begin():
-        job = JobOut.model_validate(jobs.retry_job(session, application_id, job_id))
+        job = JobOut.model_validate(jobs.retry_job(session, application_id, job_id, actor=actor))
     request.app.state.dispatcher.wake()  # after the commit, or it would not see the job
     return job

@@ -68,7 +68,18 @@ Run these in the API container, or as `uv run python -m taskflow.admin ...` from
 - List keys: `docker compose exec api python -m taskflow.admin list-keys shop`
 - Revoke a key, using the prefix from the list: `docker compose exec api python -m taskflow.admin revoke-key 0a1b2c3d4e5f`
 
-Clients send the key as `Authorization: Bearer <key>`. Creating and revoking are recorded in the `audit_log` table, in the same transaction as the change.
+Clients send the key as `Authorization: Bearer <key>`.
+
+## Audit log
+
+The `audit_log` table records who changed what: applications, API keys, queues and schedules, and jobs that were cancelled or retried. Submitting a job is not recorded, because the job is its own record.
+
+- `actor` is `cli` for the commands above and `api_key:<prefix>` for a request with a key.
+- `settings` holds what was sent to create or change a queue or schedule, never a payload. It shows new values, not old ones.
+- `record(...)` in `taskflow/services/audit.py` adds the record in the transaction that makes the change, so there is never one without the other.
+- A request that is refused, or that changes nothing, such as pausing a paused queue, leaves no record. A `PATCH` that sends a value the queue already has does leave one.
+- Records from before Stage 5 have no `application_id` and no `settings`.
+- Any new route that changes something needs a record. A test compares the app's routes with a list and fails until the new one is added.
 
 ## Admin sign-in
 
