@@ -13,12 +13,12 @@ A distributed background job processing platform: applications submit jobs over 
 
 ## Run it
 
-You need Docker with Compose, and Node 24 for the dashboard.
+You need Docker with Compose.
 
 1. Copy `.env.example` to `.env` and set both passwords, using only letters and digits.
-2. Start the backend: `docker compose up --build --detach --wait`
+2. Start it: `docker compose up --build --detach --wait`
 3. Check it: open <http://127.0.0.1:8000/readyz>. API docs are at <http://127.0.0.1:8000/docs>.
-4. Start the dashboard: `cd frontend`, `npm ci`, then `npm run dev`. It only shows the API's status so far.
+4. To use the dashboard at <http://127.0.0.1:8000>, [set its password](docs/DEVELOPMENT.md#admin-sign-in). Most of its screens are not built yet.
 
 ## Run a job
 

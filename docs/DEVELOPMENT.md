@@ -23,6 +23,7 @@ CI runs the same commands.
 | `frontend/` | `npm run lint` | Lint |
 | `frontend/` | `npm test` | Component tests |
 | `frontend/` | `npm run build` | Check types and build |
+| `frontend/` | `npm run test:browser` | Browser tests of the running stack. See [Dashboard](#dashboard) |
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
 
@@ -43,6 +44,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_MAX_SCHEDULES_PER_APPLICATION` | API | Default 100. Lowering it removes nothing; it only stops new schedules |
 | `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
+| `TASKFLOW_DASHBOARD_DIR` | API | The folder of the built dashboard. The image sets it. Without it, the API serves no dashboard |
 | `TASKFLOW_TRUSTED_PROXIES` | API | Addresses of proxies whose `X-Forwarded-For` header to believe, separated by commas. Default: none |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
@@ -95,7 +97,7 @@ The `audit_log` table records who changed what: applications, API keys, queues a
 
 ## Admin sign-in
 
-The dashboard is not built yet. Its sign-in works at `/api/admin/v1/session`: `POST` signs in, `GET` reads the session and `DELETE` signs out.
+One password opens the [dashboard](#dashboard). Sign-in is at `/api/admin/v1/session`: `POST` signs in, `GET` reads the session and `DELETE` signs out.
 
 To turn it on:
 
@@ -112,6 +114,26 @@ To turn it on:
 - Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
 - Behind a proxy, set `TASKFLOW_TRUSTED_PROXIES` to its address. Never use `*` if clients can also reach the API directly: they could then invent addresses.
+
+## Dashboard
+
+The image builds `frontend/`, and the API serves it at `/`. [DESIGN.md](../DESIGN.md) says how it should look.
+
+To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend/` and open <http://127.0.0.1:5173>. API requests are passed on to port 8000. To see a change on port 8000, build the image again.
+
+- `taskflow/api/dashboard.py` answers only what no route matches, so the API keeps its own `404`s and `405`s. An unknown address opens the dashboard, which then shows that screen. Unknown addresses under `/api` and `/assets` stay `404`.
+- Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has no such policy, because it loads its scripts from a CDN.
+- All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
+- Every query is repeated every 2 s, but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
+- The browser remembers the last application in `localStorage`. Nothing else is stored there.
+
+The browser tests need the stack's password, and Chromium from `npx playwright install chromium`:
+
+```sh
+TASKFLOW_ADMIN_PASSWORD=the-password npm run test:browser
+```
+
+`TASKFLOW_URL` changes the address they use. Each run leaves behind a few applications named `browser-...`, and tries one wrong password.
 
 ## Admin API
 
@@ -446,7 +468,7 @@ Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is
 ## Health endpoints
 
 - `/healthz`: the process is alive.
-- `/readyz`: `503` if Postgres is down. If only Redis is down it returns `200` with `degraded`, because submissions will still be accepted.
+- `/readyz`, which the dashboard's overview shows: `503` if Postgres is down. If only Redis is down it returns `200` with `degraded`, because submissions will still be accepted.
 
 ## Requirements carried into later stages
 
