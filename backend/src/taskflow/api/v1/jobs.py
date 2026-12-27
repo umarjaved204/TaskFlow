@@ -1,11 +1,19 @@
 import hashlib
 import json
-from datetime import datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+)
 from sqlalchemy.orm import Session
 
 from taskflow.api.auth import CurrentApplication
@@ -25,6 +33,32 @@ router = APIRouter(
 def _storable(value: object) -> object:
     check_json(value)
     return value
+
+
+MAX_DELAY = timedelta(days=365)
+
+
+def _written_as_a_date(value: object) -> object:
+    """Pydantic would read 600 as ten minutes after 1970, so the job would run at once."""
+    if not isinstance(value, str) or not re.match(r"\d{4}-", value):
+        raise ValueError("Must be a date and time with a UTC offset, such as 2027-01-31T09:00:00Z")
+    return value
+
+
+def _within_a_year(value: datetime) -> datetime:
+    """Returns it in UTC, so that one moment has one idempotency hash, whatever its offset."""
+    try:
+        value = value.astimezone(UTC)
+    except OverflowError:  # at the very ends of the calendar
+        raise ValueError("Out of range") from None
+    if value > datetime.now(UTC) + MAX_DELAY:
+        raise ValueError(f"Must be at most {MAX_DELAY.days} days ahead")
+    return value
+
+
+RunAt = Annotated[
+    AwareDatetime, BeforeValidator(_written_as_a_date), AfterValidator(_within_a_year)
+]
 
 
 class JobSubmit(BaseModel):
@@ -52,6 +86,12 @@ class JobSubmit(BaseModel):
         description="Each level lets the job overtake jobs of its queue that have waited up to "
         "60 seconds longer",
     )
+    run_at: RunAt | None = Field(
+        default=None,
+        description="Do not start the job before this time. It needs a UTC offset and can be up "
+        "to 365 days ahead. A time in the past means now",
+        examples=["2027-01-31T09:00:00+01:00"],
+    )
 
 
 class JobSummary(BaseModel):
@@ -71,7 +111,9 @@ class JobSummary(BaseModel):
     cancel_requested_at: datetime | None = Field(
         description="A running job stops within seconds of this, unless it completes first"
     )
-    ready_at: datetime
+    ready_at: datetime = Field(
+        description="When the job could start, or can: its run_at, or when its retry is due"
+    )
     created_at: datetime
 
 
@@ -114,7 +156,9 @@ def _hash(body: JobSubmit) -> bytes:
     Fields at their default are left out, so adding an optional field does not change old hashes.
     """
     return hashlib.sha256(
-        json.dumps(body.model_dump(exclude_defaults=True), sort_keys=True).encode()
+        json.dumps(
+            body.model_dump(exclude_defaults=True), sort_keys=True, default=datetime.isoformat
+        ).encode()
     ).digest()
 
 
@@ -150,6 +194,7 @@ def submit_job(
             timeout_seconds=body.timeout_seconds,
             max_retries=body.max_retries,
             priority=body.priority,
+            run_at=body.run_at,
             idempotency_key=idempotency_key,
             request_hash=_hash(body) if idempotency_key is not None else None,
         )

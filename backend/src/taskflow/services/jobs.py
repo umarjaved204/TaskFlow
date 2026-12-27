@@ -1,8 +1,9 @@
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, and_, func, select, update
+from sqlalchemy import DateTime, Row, and_, case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -42,15 +43,18 @@ def submit_job(
     timeout_seconds: int | None,
     max_retries: int | None,
     priority: int = 0,
+    run_at: datetime | None = None,
     idempotency_key: str | None = None,
     request_hash: bytes | None = None,
 ) -> tuple[JobRow, bool]:
     """Store a job, or find the one its key already created. Also returns whether it is new.
 
-    The payload must already have passed check_json. A key needs the hash of its request.
+    A run_at that has passed means now. The payload must already have passed check_json. A key
+    needs the hash of its request.
     """
     check_size(payload)
     target = get_queue(session, application_id, queue)
+    due = literal(run_at, DateTime(timezone=True))
     # If another request is creating a job with this key, this waits until it commits or rolls back.
     new_id = session.scalar(
         insert(Job)
@@ -59,7 +63,12 @@ def submit_job(
             queue_id=target.id,
             task=task,
             payload=payload,
-            status=JobStatus.PENDING,
+            # By the database's clock, like everything that decides when a job starts.
+            status=case(
+                (due > func.now(), literal(JobStatus.SCHEDULED, Job.status.type)),
+                else_=literal(JobStatus.PENDING, Job.status.type),
+            ),
+            ready_at=func.greatest(due, func.now()),  # which ignores a null
             timeout_seconds=timeout_seconds or target.default_timeout_seconds,
             max_retries=target.max_retries if max_retries is None else max_retries,  # 0 is a choice
             priority=priority,

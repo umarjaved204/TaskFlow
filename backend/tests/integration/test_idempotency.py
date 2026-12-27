@@ -1,6 +1,7 @@
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta, timezone
 from threading import Barrier
 from typing import Any
 from uuid import UUID, uuid4
@@ -64,6 +65,7 @@ def test_a_repeat_returns_the_original_job_in_its_current_state(
         {"max_retries": 0},
         {"timeout_seconds": 9},
         {"priority": 1},
+        {"run_at": "2026-01-01T00:00:00Z"},
     ],
     ids=str,
 )
@@ -83,11 +85,27 @@ def test_reordered_keys_and_spelled_out_defaults_still_match(
     headers = {**app, "Idempotency-Key": "k", "Content-Type": "application/json"}
     bodies = [
         b'{"queue": "q", "task": "t", "payload": {"a": {"x": 1, "y": 2}, "b": [1, 2]}}',
-        b'{"payload":{"b":[1,2],"a":{"y":2,"x":1}},"max_retries":null,"priority":0,"task":"t","queue":"q"}',
+        b'{"payload":{"b":[1,2],"a":{"y":2,"x":1}},"max_retries":null,"priority":0,"run_at":null,"task":"t","queue":"q"}',
     ]
     answers = [client.post(URL, headers=headers, content=body) for body in bodies]
     assert [answer.status_code for answer in answers] == [201, 200]
     assert answers[0].json()["id"] == answers[1].json()["id"]
+
+
+def test_the_same_moment_with_another_offset_still_matches(
+    client: TestClient, app: Headers
+) -> None:
+    moment = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
+    same = [
+        moment.isoformat(),
+        moment.isoformat().replace("+00:00", ".000Z"),
+        moment.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat(),
+    ]
+    answers = [submit(client, app, "k", run_at=run_at) for run_at in same]
+    assert [answer.status_code for answer in answers] == [201, 200, 200]
+    later = submit(client, app, "k", run_at=(moment + timedelta(seconds=1)).isoformat())
+    assert later.json()["error"]["code"] == "idempotency_key_reused"
+    assert count(client, app) == 1
 
 
 def test_the_hash_of_a_body_never_changes() -> None:

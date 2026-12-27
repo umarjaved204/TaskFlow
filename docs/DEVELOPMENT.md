@@ -48,7 +48,7 @@ Postgres stores its password when the volume is first created. Changing `POSTGRE
 
 ## Restarts
 
-Compose starts a service again if it stops by itself, except the one-off migration. This matters most for the scheduler: without one, lost jobs and due retries wait.
+Compose starts a service again if it stops by itself, except the one-off migration. This matters most for the scheduler: without one, lost jobs, due retries and [delayed jobs](#delayed-jobs) wait.
 
 - A container you stop yourself, with `docker compose stop` or `docker kill`, stays stopped.
 - Services that were running come back when Docker itself restarts, for example after a reboot. To prevent that, use `docker compose stop` first.
@@ -117,7 +117,7 @@ A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:rea
 - The API dispatches from its own thread after each submission, so a request never waits for Redis.
 - The scheduler sweeps every second for anything missed. Compose starts one; running several is safe.
 - During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
-- The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due retries still become `pending` while Redis is down.
+- The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due jobs still become `pending` while Redis is down.
 
 ## Priorities
 
@@ -127,6 +127,22 @@ A job's `priority` is 0 to 9, and 0 by default. Within a queue, the job with the
 - In an older backlog, even priority 9 waits. Give urgent work a queue of its own.
 - Priorities of different queues are not compared.
 - Postgres calculates `score` as a column of `jobs`, so it follows every change to `ready_at` by itself. Never calculate it anywhere else.
+
+## Delayed jobs
+
+A job submitted with `run_at` does not start before that time. Until then it is `scheduled`.
+
+```json
+{"queue": "emails", "task": "hello", "run_at": "2027-01-31T09:00:00+01:00"}
+```
+
+- `run_at` must have a UTC offset, or `Z`, and can be up to 365 days ahead. Numbers are refused with `422`: `600` could mean a time in 1970 or "in ten minutes".
+- The database clock decides when the time has come. The scheduler then makes the job `pending`, usually within about a second. It starts when a worker is free, so `run_at` is the earliest time, not a promise.
+- A time in the past means now.
+- `ready_at` is the job's `run_at`, so its waiting time and its [place in the queue](#priorities) count from there. For a time in the past, it is the time of submission, so an old date cannot jump the queue.
+- With an [idempotency key](#idempotency-keys), the same moment written with another offset still matches.
+- `run_at` cannot be changed. [Cancel](#cancelling) the job and submit a new one.
+- Without a running scheduler, delayed jobs wait. They run once one is back.
 
 ## Changing a queue
 
@@ -225,7 +241,7 @@ There is no separate dead-letter queue. `GET /api/v1/jobs?status=failed` lists t
 
 | State | Answer | What happens |
 |---|---|---|
-| `pending`, `queued`, `retrying` | `200` | The job is `cancelled` at once and never runs |
+| `scheduled`, `pending`, `queued`, `retrying` | `200` | The job is `cancelled` at once and never runs |
 | `running` | `202` | `cancel_requested_at` is set. The worker sees it at its next lease renewal and kills the handler, within about 11 s |
 | `cancelled` | `200` | Nothing |
 | `completed`, `failed` | `409` | Nothing |

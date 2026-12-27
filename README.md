@@ -81,13 +81,13 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `PATCH /api/v1/queues/{name}` | [Change](docs/DEVELOPMENT.md#changing-a-queue) its timeout, concurrency limit and retry settings. Fields you leave out stay as they are |
 | `POST /api/v1/queues/{name}/pause` | [Pause](docs/DEVELOPMENT.md#pausing-a-queue) a queue: no more of its jobs start |
 | `POST /api/v1/queues/{name}/resume` | Let them start again |
-| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600), `max_retries` (0 to 20) and [`priority`](docs/DEVELOPMENT.md#priorities) (0 to 9). With an `Idempotency-Key` header, sending it again is [safe](docs/DEVELOPMENT.md#idempotency-keys) |
+| `POST /api/v1/jobs` | Submit a job: `queue`, `task`, optional `payload` (any JSON up to 256 KB), `timeout_seconds` (1 to 3600), `max_retries` (0 to 20), [`priority`](docs/DEVELOPMENT.md#priorities) (0 to 9) and [`run_at`](docs/DEVELOPMENT.md#delayed-jobs), to run it later. With an `Idempotency-Key` header, sending it again is [safe](docs/DEVELOPMENT.md#idempotency-keys) |
 | `GET /api/v1/jobs` | List jobs, newest first. Filter with `queue` and `status`; page with `limit` and `cursor` |
 | `GET /api/v1/jobs/{id}` | Get one job, with its payload and its result or error |
 | `GET /api/v1/jobs/{id}/attempts` | List each time a worker ran the job, and how it ended |
 | `POST /api/v1/jobs/{id}/cancel` | [Cancel](docs/DEVELOPMENT.md#cancelling) a job. `200` if it is cancelled, `202` if it is running and will be stopped |
 | `POST /api/v1/jobs/{id}/retry` | [Run a failed job again](docs/DEVELOPMENT.md#failed-jobs), with all of its retries |
 
-A job is `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Errors share [one format](docs/DEVELOPMENT.md#errors).
+A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.
