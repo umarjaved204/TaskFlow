@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from redis import Redis
-from sqlalchemy import Engine, exists, select
+from sqlalchemy import Engine, exists, func, select
 
 from taskflow.broker import ready
 from taskflow.db.models import Job, Queue
@@ -24,17 +24,37 @@ def dispatch_batch(engine: Engine, redis: Redis) -> int:
                 exists().where(Job.queue_id == Queue.id, Job.status == JobStatus.PENDING),
             )
         ).all()
-    return sum(_dispatch_queue(engine, redis, queue_id) for queue_id in queue_ids)
+    return sum(dispatch_queue(engine, redis, queue_id) for queue_id in queue_ids)
 
 
-def _dispatch_queue(engine: Engine, redis: Redis, queue_id: UUID) -> int:
-    """Push the queue's best pending jobs to Redis and mark them queued."""
+def dispatch_queue(engine: Engine, redis: Redis, queue_id: UUID) -> int:
+    """Push the queue's best pending jobs to Redis and mark them queued.
+
+    A queue with a concurrency limit gets no more than it has room for.
+    """
+    room = BATCH_SIZE
     with engine.begin() as connection:
+        # Before the jobs, as in a claim. One dispatcher at a time, or two would fill the same room.
+        limited = connection.execute(
+            select(Queue.paused_at, Queue.concurrency_limit)
+            .where(Queue.id == queue_id, Queue.concurrency_limit.is_not(None))
+            .with_for_update(key_share=True)
+        ).one_or_none()
+        if limited is not None:
+            # A separate query, so that it counts from after the lock was granted.
+            active = connection.execute(
+                select(func.count()).where(
+                    Job.queue_id == queue_id, Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])
+                )
+            ).scalar_one()
+            room = min(BATCH_SIZE, limited.concurrency_limit - active)
+            if limited.paused_at is not None or room <= 0:
+                return 0
         jobs = connection.execute(
             select(Job.id, Job.queue_id, Job.score)
             .where(Job.queue_id == queue_id, Job.status == JobStatus.PENDING)
             .order_by(Job.score)
-            .limit(BATCH_SIZE)
+            .limit(room)
             .with_for_update(skip_locked=True)  # another dispatcher has those
         ).all()
         if jobs:

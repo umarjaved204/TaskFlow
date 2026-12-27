@@ -19,7 +19,7 @@ from taskflow.db.models import Job, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine import dispatch
 from taskflow.engine.claim import claim
-from taskflow.engine.dispatch import dispatch_batch
+from taskflow.engine.dispatch import dispatch_batch, dispatch_queue
 from taskflow.engine.finish import Outcome, finish
 from taskflow.engine.loop import Loop
 from taskflow.engine.promote import promote_batch
@@ -157,6 +157,57 @@ def test_a_paused_queue_is_passed_over(
         connection.execute(this_queue.values(paused_at=None))
     dispatch_batch(engine, redis)
     assert set(in_redis(redis, paused)) == waiting
+
+
+def test_a_limited_queue_gets_only_what_it_can_run(
+    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, mixed: list[str]
+) -> None:
+    this_queue = update(Queue).where(Queue.id == queue_id)
+
+    def dispatch_all() -> list[str]:
+        while dispatch_batch(engine, redis):  # ends, although jobs are still pending
+            pass
+        return in_redis(redis, queue_id)
+
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(concurrency_limit=3))
+    assert dispatch_all() == mixed[:3]
+    redis.zrem(ready.key(queue_id), mixed[0])
+    mine = claim(engine, worker_id, UUID(mixed[0]))
+    assert mine is not None
+    assert dispatch_all() == mixed[1:3]  # a running job takes up a place too
+    assert finish(engine, mine, Outcome("ok")) == "completed"
+    assert dispatch_all() == mixed[1:4]
+
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(concurrency_limit=5, paused_at=func.now()))
+    assert dispatch_queue(engine, redis, queue_id) == 0  # a worker calls this one directly
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(concurrency_limit=2, paused_at=None))
+    assert dispatch_all() == mixed[1:4]  # over the new limit, so no more are added
+    with engine.begin() as connection:
+        connection.execute(this_queue.values(concurrency_limit=None))
+    assert dispatch_all() == mixed[1:]
+
+
+def test_two_dispatchers_do_not_fill_the_same_room(
+    engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs
+) -> None:
+    add_jobs(engine, queue_id, 20)
+    with engine.begin() as connection:
+        connection.execute(update(Queue).where(Queue.id == queue_id).values(concurrency_limit=3))
+    together = Barrier(4)
+
+    def run() -> None:
+        together.wait(10)
+        dispatch_queue(engine, redis, queue_id)
+
+    threads = [Thread(target=run) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(in_redis(redis, queue_id)) == 3
 
 
 def test_dying_between_the_push_and_the_commit_loses_nothing(
