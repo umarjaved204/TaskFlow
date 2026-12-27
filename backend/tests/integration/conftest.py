@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session
 from taskflow.api.app import create_app
 from taskflow.config import Settings
 from taskflow.connections import connect_redis
-from taskflow.db.models import Application, Job, Queue, Worker
+from taskflow.db.models import Application, AuditRecord, Job, Queue, Worker
 from taskflow.domain.states import JobStatus
 from taskflow.observability.logs import JsonFormatter
 from taskflow.services.api_keys import create_key
@@ -143,6 +144,42 @@ def new_app(engine: Engine) -> Callable[[], dict[str, str]]:
         return {"Authorization": f"Bearer {key}"}
 
     return create
+
+
+@pytest.fixture
+def audit(engine: Engine) -> Callable[[dict[str, str]], list[tuple[str, str, Any]]]:
+    """A function that returns what was recorded for the key in these headers, oldest first."""
+
+    def read(headers: dict[str, str]) -> list[tuple[str, str, Any]]:
+        prefix = headers["Authorization"].removeprefix("Bearer tf_")[:12]
+        with engine.connect() as connection:
+            rows = connection.execute(
+                select(AuditRecord.action, AuditRecord.target, AuditRecord.settings)
+                .where(AuditRecord.actor == f"api_key:{prefix}")
+                .order_by(AuditRecord.id)
+            )
+            return [(row.action, row.target, row.settings) for row in rows]
+
+    return read
+
+
+@pytest.fixture
+def audit_blocked(engine: Engine) -> Callable[[], AbstractContextManager[None]]:
+    """A function that keeps Postgres from storing audit records inside its block."""
+
+    @contextmanager
+    def block() -> Iterator[None]:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE audit_log ADD CONSTRAINT blocked CHECK (false) NOT VALID")
+            )
+        try:
+            yield
+        finally:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE audit_log DROP CONSTRAINT blocked"))
+
+    return block
 
 
 @pytest.fixture

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -84,7 +85,9 @@ def test_mistakes_are_refused(engine: Engine) -> None:
     assert len(audit(engine, f"api_key:{prefix}")) == 2
 
 
-def test_a_change_is_undone_if_its_audit_record_cannot_be_written(engine: Engine) -> None:
+def test_a_change_is_undone_if_its_audit_record_cannot_be_written(
+    engine: Engine, audit_blocked: Callable[[], AbstractContextManager[None]]
+) -> None:
     app = new_app(engine)
     key = new_key(engine, app)
     name = f"app-{uuid4()}"
@@ -93,11 +96,7 @@ def test_a_change_is_undone_if_its_audit_record_cannot_be_written(engine: Engine
         lambda s: create_key(s, app, "second", expires_at=None, actor="test"),
         lambda s: revoke_key(s, key[3:15], actor="test"),
     ]
-    with engine.begin() as connection:
-        connection.execute(
-            text("ALTER TABLE audit_log ADD CONSTRAINT blocked CHECK (false) NOT VALID")
-        )
-    try:
+    with audit_blocked():
         for change in changes:
             with (
                 pytest.raises(IntegrityError, match="blocked"),
@@ -105,9 +104,6 @@ def test_a_change_is_undone_if_its_audit_record_cannot_be_written(engine: Engine
                 session.begin(),
             ):
                 change(session)
-    finally:
-        with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE audit_log DROP CONSTRAINT blocked"))
 
     with Session(engine) as session:
         assert session.scalar(select(Application).where(Application.name == name)) is None

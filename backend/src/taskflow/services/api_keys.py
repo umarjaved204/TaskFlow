@@ -10,7 +10,8 @@ from uuid import UUID
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import ApiKey, Application, AuditRecord
+from taskflow.db.models import ApiKey, Application
+from taskflow.services import audit
 from taskflow.services.errors import NotFoundError
 
 # tf_<prefix>_<secret>. The prefix finds the row; only the secret proves anything.
@@ -28,13 +29,18 @@ def _hash(secret: str) -> bytes:
     return hashlib.sha256(secret.encode()).digest()
 
 
+class Caller(NamedTuple):
+    application_id: UUID
+    actor: str  # for the audit log
+
+
 def generate_key() -> NewKey:
     prefix, secret = secrets.token_hex(6), secrets.token_urlsafe(32)
     return NewKey(f"tf_{prefix}_{secret}", prefix, _hash(secret))
 
 
-def authenticate(session: Session, key: str) -> UUID | None:
-    """Return the ID of the application that owns a usable key, or None for any other key."""
+def authenticate(session: Session, key: str) -> Caller | None:
+    """Return the application that owns a usable key, or None for any other key."""
     match = _KEY.fullmatch(key)
     if match is None:
         return None
@@ -52,7 +58,9 @@ def authenticate(session: Session, key: str) -> UUID | None:
     if row is None:
         return None
     application_id, secret_hash = row
-    return application_id if compare_digest(secret_hash, _hash(secret)) else None
+    if not compare_digest(secret_hash, _hash(secret)):
+        return None
+    return Caller(application_id, f"api_key:{prefix}")
 
 
 def _application_id(session: Session, name: str) -> UUID:
@@ -77,7 +85,13 @@ def create_key(
             expires_at=expires_at,
         )
     )
-    session.add(AuditRecord(actor=actor, action="api_key.create", target=f"api_key:{new.prefix}"))
+    audit.record(
+        session,
+        application_id,
+        actor=actor,
+        action="api_key.create",
+        target=f"api_key:{new.prefix}",
+    )
     return new.key
 
 
@@ -89,12 +103,14 @@ def list_keys(session: Session, application: str) -> Sequence[ApiKey]:
 
 
 def revoke_key(session: Session, prefix: str, *, actor: str) -> None:
-    revoked = session.scalar(
+    application_id = session.scalar(
         update(ApiKey)
         .where(ApiKey.prefix == prefix, ApiKey.revoked_at.is_(None))
         .values(revoked_at=func.now())
-        .returning(ApiKey.id)
+        .returning(ApiKey.application_id)
     )
-    if revoked is None:
+    if application_id is None:
         raise NotFoundError(f"There is no unrevoked key with prefix {prefix!r}.")
-    session.add(AuditRecord(actor=actor, action="api_key.revoke", target=f"api_key:{prefix}"))
+    audit.record(
+        session, application_id, actor=actor, action="api_key.revoke", target=f"api_key:{prefix}"
+    )

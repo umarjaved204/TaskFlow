@@ -252,6 +252,9 @@ class AuditRecord(Base):
     actor: Mapped[str] = mapped_column(String(100))
     action: Mapped[str] = mapped_column(String(100))
     target: Mapped[str] = mapped_column(String(200))
+    application_id: Mapped[UUID | None] = mapped_column(ForeignKey("applications.id"))
+    # What was sent to create or change the target, without payloads.
+    settings: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
