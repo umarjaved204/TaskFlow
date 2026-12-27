@@ -7,7 +7,7 @@ from fastapi import APIRouter, Path, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1.jobs import JobSpec
 from taskflow.api.v1.queues import NAME_PATTERN
@@ -83,12 +83,13 @@ class ScheduleList(BaseModel):
 
 @router.post("", status_code=201, responses={409: {"model": ErrorBody}, 413: {"model": ErrorBody}})
 def create_schedule(
-    request: Request, application_id: CurrentApplication, body: ScheduleCreate
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, body: ScheduleCreate
 ) -> ScheduleOut:
     with Session(request.app.state.engine) as session, session.begin():
         schedule = schedules.create_schedule(
             session,
             application_id,
+            actor=actor,
             **body.model_dump(),
             limit=request.app.state.settings.max_schedules_per_application,
         )
@@ -110,23 +111,31 @@ def get_schedule(request: Request, application_id: CurrentApplication, name: Nam
 
 
 @router.post("/{name}/pause")
-def pause_schedule(request: Request, application_id: CurrentApplication, name: Name) -> ScheduleOut:
+def pause_schedule(
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, name: Name
+) -> ScheduleOut:
     """Create no more jobs from this schedule. Those that exist still run."""
     with Session(request.app.state.engine) as session, session.begin():
-        return ScheduleOut.model_validate(schedules.pause_schedule(session, application_id, name))
+        return ScheduleOut.model_validate(
+            schedules.pause_schedule(session, application_id, name, actor=actor)
+        )
 
 
 @router.post("/{name}/resume")
 def resume_schedule(
-    request: Request, application_id: CurrentApplication, name: Name
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, name: Name
 ) -> ScheduleOut:
     """Carry on from now. Runs missed while it was paused are not made up."""
     with Session(request.app.state.engine) as session, session.begin():
-        return ScheduleOut.model_validate(schedules.resume_schedule(session, application_id, name))
+        return ScheduleOut.model_validate(
+            schedules.resume_schedule(session, application_id, name, actor=actor)
+        )
 
 
 @router.delete("/{name}", status_code=204)
-def delete_schedule(request: Request, application_id: CurrentApplication, name: Name) -> None:
+def delete_schedule(
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, name: Name
+) -> None:
     """Delete the schedule, but not its jobs."""
     with Session(request.app.state.engine) as session, session.begin():
-        schedules.delete_schedule(session, application_id, name)
+        schedules.delete_schedule(session, application_id, name, actor=actor)

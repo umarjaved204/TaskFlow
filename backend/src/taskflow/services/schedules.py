@@ -10,6 +10,7 @@ from taskflow.db.models import Queue, Schedule
 from taskflow.domain.cron import next_run
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import Overlap
+from taskflow.services import audit
 from taskflow.services.applications import lock_application
 from taskflow.services.errors import ConflictError, NotFoundError, ScheduleLimitError
 from taskflow.services.queues import get_queue
@@ -48,6 +49,7 @@ def create_schedule(
     priority: int,
     overlap: Overlap,
     limit: int,
+    actor: str,
 ) -> ScheduleRow:
     """The payload must already have passed check_json, and the cron expression next_run."""
     check_size(payload)
@@ -59,23 +61,34 @@ def create_schedule(
         raise ConflictError(f"A schedule named {name!r} already exists.")
     if len(names) >= limit:
         raise ScheduleLimitError(f"An application can have at most {limit} schedule(s).")
+    settings = {
+        "cron": cron,
+        "timezone": timezone,
+        "task": task,
+        "timeout_seconds": timeout_seconds,
+        "max_retries": max_retries,
+        "priority": priority,
+        "overlap": overlap,
+    }
     session.add(
         Schedule(
             application_id=application_id,
             queue_id=get_queue(session, application_id, queue).id,
             name=name,
-            cron=cron,
-            timezone=timezone,
-            task=task,
             payload=payload,
-            timeout_seconds=timeout_seconds,
-            max_retries=max_retries,
-            priority=priority,
-            overlap=overlap,
             next_run_at=next_run(cron, timezone, _now(session)),
+            **settings,
         )
     )
     session.flush()
+    audit.record(
+        session,
+        application_id,
+        actor=actor,
+        action="schedule.create",
+        target=f"schedule:{name}",
+        settings={"queue": queue, **settings},
+    )
     return get_schedule(session, application_id, name)
 
 
@@ -104,17 +117,28 @@ def list_schedules(session: Session, application_id: UUID) -> Sequence[ScheduleR
     ).all()
 
 
-def pause_schedule(session: Session, application_id: UUID, name: str) -> ScheduleRow:
+def pause_schedule(session: Session, application_id: UUID, name: str, *, actor: str) -> ScheduleRow:
     """The time of the first pause counts."""
-    session.execute(
+    paused = session.scalar(
         update(Schedule)
-        .where(Schedule.application_id == application_id, Schedule.name == name)
-        .values(paused_at=func.coalesce(Schedule.paused_at, func.now()), next_run_at=None)
+        .where(
+            Schedule.application_id == application_id,
+            Schedule.name == name,
+            Schedule.paused_at.is_(None),
+        )
+        .values(paused_at=func.now(), next_run_at=None)
+        .returning(Schedule.id)
     )
+    if paused is not None:
+        audit.record(
+            session, application_id, actor=actor, action="schedule.pause", target=f"schedule:{name}"
+        )
     return get_schedule(session, application_id, name)
 
 
-def resume_schedule(session: Session, application_id: UUID, name: str) -> ScheduleRow:
+def resume_schedule(
+    session: Session, application_id: UUID, name: str, *, actor: str
+) -> ScheduleRow:
     """Carry on from now. Runs missed while it was paused are not made up."""
     # Only if it is paused. Otherwise this could move a run that is due, and lose it.
     paused = session.execute(
@@ -134,10 +158,17 @@ def resume_schedule(session: Session, application_id: UUID, name: str) -> Schedu
                 paused_at=None, next_run_at=next_run(paused.cron, paused.timezone, _now(session))
             )
         )
+        audit.record(
+            session,
+            application_id,
+            actor=actor,
+            action="schedule.resume",
+            target=f"schedule:{name}",
+        )
     return get_schedule(session, application_id, name)
 
 
-def delete_schedule(session: Session, application_id: UUID, name: str) -> None:
+def delete_schedule(session: Session, application_id: UUID, name: str, *, actor: str) -> None:
     deleted = session.scalar(
         delete(Schedule)
         .where(Schedule.application_id == application_id, Schedule.name == name)
@@ -145,3 +176,6 @@ def delete_schedule(session: Session, application_id: UUID, name: str) -> None:
     )
     if deleted is None:
         raise NotFoundError("There is no such schedule.")
+    audit.record(
+        session, application_id, actor=actor, action="schedule.delete", target=f"schedule:{name}"
+    )

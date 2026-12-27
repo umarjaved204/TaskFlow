@@ -5,7 +5,7 @@ from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication
 from taskflow.api.errors import ErrorBody
 from taskflow.services import queues
 
@@ -81,13 +81,14 @@ class QueueList(BaseModel):
 
 @router.post("", status_code=201, responses={409: {"model": ErrorBody}})
 def create_queue(
-    request: Request, application_id: CurrentApplication, body: QueueCreate
+    request: Request, application_id: CurrentApplication, actor: CurrentActor, body: QueueCreate
 ) -> QueueOut:
     # The block ends, and so commits, before the response is sent.
     with Session(request.app.state.engine) as session, session.begin():
         queue = queues.create_queue(
             session,
             application_id,
+            actor=actor,
             **body.model_dump(),
             limit=request.app.state.settings.max_queues_per_application,
         )
@@ -115,6 +116,7 @@ def get_queue(
 def update_queue(
     request: Request,
     application_id: CurrentApplication,
+    actor: CurrentActor,
     name: Annotated[str, Path(pattern=NAME_PATTERN)],
     body: QueueUpdate,
 ) -> QueueOut:
@@ -124,7 +126,9 @@ def update_queue(
     Lowering the concurrency limit stops no running job.
     """
     with Session(request.app.state.engine) as session, session.begin():
-        queue = QueueOut.model_validate(queues.update_queue(session, application_id, name, **body))
+        queue = QueueOut.model_validate(
+            queues.update_queue(session, application_id, name, actor=actor, changes=body)
+        )
     request.app.state.dispatcher.wake()  # after the commit; a higher limit makes room at once
     return queue
 
@@ -133,21 +137,27 @@ def update_queue(
 def pause_queue(
     request: Request,
     application_id: CurrentApplication,
+    actor: CurrentActor,
     name: Annotated[str, Path(pattern=NAME_PATTERN)],
 ) -> QueueOut:
     """Start no more jobs from this queue. Running ones carry on, and new ones are accepted."""
     with Session(request.app.state.engine) as session, session.begin():
-        return QueueOut.model_validate(queues.pause_queue(session, application_id, name))
+        return QueueOut.model_validate(
+            queues.pause_queue(session, application_id, name, actor=actor)
+        )
 
 
 @router.post("/{name}/resume", responses={404: {"model": ErrorBody}})
 def resume_queue(
     request: Request,
     application_id: CurrentApplication,
+    actor: CurrentActor,
     name: Annotated[str, Path(pattern=NAME_PATTERN)],
 ) -> QueueOut:
     """Let jobs start again. Workers can take a few seconds to notice."""
     with Session(request.app.state.engine) as session, session.begin():
-        queue = QueueOut.model_validate(queues.resume_queue(session, application_id, name))
+        queue = QueueOut.model_validate(
+            queues.resume_queue(session, application_id, name, actor=actor)
+        )
     request.app.state.dispatcher.wake()  # after the commit, or it would still skip the queue
     return queue
