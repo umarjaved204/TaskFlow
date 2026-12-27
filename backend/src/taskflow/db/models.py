@@ -89,6 +89,7 @@ class Queue(Base):
     retry_multiplier: Mapped[float]
     retry_max_delay_seconds: Mapped[int]
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    concurrency_limit: Mapped[int | None]  # null means no limit
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -110,6 +111,10 @@ class Job(Base):
         Index("ix_jobs_running", "lease_expires_at", postgresql_where=text("status = 'running'")),
         # For the scheduler, which goes through all queued jobs to repair Redis.
         Index("ix_jobs_queued", "id", postgresql_where=text("status = 'queued'")),
+        # For counting what takes up a queue's concurrency limit, however long other queues are.
+        Index(
+            "ix_jobs_active", "queue_id", postgresql_where=text("status IN ('queued', 'running')")
+        ),
         # For listing failed jobs, which are few among many completed ones.
         Index("ix_jobs_failed", "application_id", "id", postgresql_where=text("status = 'failed'")),
         # Makes sure that a key creates one job per application, however many requests race.

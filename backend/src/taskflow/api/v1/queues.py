@@ -31,6 +31,10 @@ RetryMultiplier = Annotated[
     float, Field(ge=1, le=10, description="How much longer each further wait can be")
 ]
 RetryMaxDelay = Annotated[int, Field(ge=1, le=86400, description="No wait is longer than this")]
+ConcurrencyLimit = Annotated[
+    int | None,
+    Field(ge=1, le=1000, description="How many of its jobs can run at once; null for no limit"),
+]
 
 
 class QueueCreate(BaseModel):
@@ -42,6 +46,7 @@ class QueueCreate(BaseModel):
     retry_initial_delay_seconds: RetryInitialDelay = 5
     retry_multiplier: RetryMultiplier = 2
     retry_max_delay_seconds: RetryMaxDelay = 900
+    concurrency_limit: ConcurrencyLimit = None
 
 
 # A TypedDict, because it holds only the fields that were sent.
@@ -53,6 +58,7 @@ class QueueUpdate(TypedDict, total=False):
     retry_initial_delay_seconds: RetryInitialDelay
     retry_multiplier: RetryMultiplier
     retry_max_delay_seconds: RetryMaxDelay
+    concurrency_limit: ConcurrencyLimit
 
 
 class QueueOut(BaseModel):
@@ -64,6 +70,7 @@ class QueueOut(BaseModel):
     retry_initial_delay_seconds: int
     retry_multiplier: float
     retry_max_delay_seconds: int
+    concurrency_limit: int | None
     paused_at: datetime | None = Field(description="While this is set, no job in the queue starts")
     created_at: datetime
 
@@ -114,9 +121,12 @@ def update_queue(
     """Change only the fields that are sent.
 
     Existing jobs keep their timeout and retry count. New delays apply from the next failure.
+    Lowering the concurrency limit stops no running job.
     """
     with Session(request.app.state.engine) as session, session.begin():
-        return QueueOut.model_validate(queues.update_queue(session, application_id, name, **body))
+        queue = QueueOut.model_validate(queues.update_queue(session, application_id, name, **body))
+    request.app.state.dispatcher.wake()  # after the commit; a higher limit makes room at once
+    return queue
 
 
 @router.post("/{name}/pause", responses={404: {"model": ErrorBody}})

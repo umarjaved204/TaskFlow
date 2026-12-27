@@ -31,6 +31,8 @@ INVALID_SETTINGS: list[tuple[str, Any]] = [
     ("retry_multiplier", "nan"),
     ("retry_max_delay_seconds", 0),
     ("retry_max_delay_seconds", 86401),
+    ("concurrency_limit", 0),
+    ("concurrency_limit", 1001),
     ("default_timeout", 60),
     ("application_id", "someone-else"),
 ]
@@ -54,9 +56,10 @@ def test_create_get_and_list(new_app: NewApp, client: TestClient) -> None:
         "retry_initial_delay_seconds": 5,
         "retry_multiplier": 2,
         "retry_max_delay_seconds": 900,
+        "concurrency_limit": None,
     }
     assert retries.items() <= defaulted.json().items()
-    chosen = {**retries, "max_retries": 0, "retry_multiplier": 1.5}
+    chosen = {**retries, "max_retries": 0, "retry_multiplier": 1.5, "concurrency_limit": 1000}
     custom = client.post(URL, headers=app, json={"name": "custom", **chosen})
     assert chosen.items() <= custom.json().items()
     assert client.get(f"{URL}/custom", headers=app).json() == custom.json()
@@ -92,6 +95,9 @@ def test_an_update_changes_only_the_fields_that_are_sent(
         {"max_retries": 0},
         {"retry_initial_delay_seconds": 10, "retry_multiplier": 1.5},
         {"retry_max_delay_seconds": 86400},
+        {"concurrency_limit": 3},
+        {"max_retries": 1},  # leaves the limit alone
+        {"concurrency_limit": None},
         {},
     ]
     for change in changes:

@@ -18,6 +18,7 @@ def create_queue(
     retry_initial_delay_seconds: int,
     retry_multiplier: float,
     retry_max_delay_seconds: int,
+    concurrency_limit: int | None,
     limit: int,
 ) -> Queue:
     # One create at a time per application, or two could both see room for one more. The lock does
@@ -40,6 +41,7 @@ def create_queue(
         retry_initial_delay_seconds=retry_initial_delay_seconds,
         retry_multiplier=retry_multiplier,
         retry_max_delay_seconds=retry_max_delay_seconds,
+        concurrency_limit=concurrency_limit,
     )
     session.add(queue)
     session.flush()
