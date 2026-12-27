@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, TypedDict
 
 from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,26 +18,41 @@ router = APIRouter(
 # Safe to use in a URL without escaping.
 NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
 
+Timeout = Annotated[
+    int, Field(ge=1, le=3600, description="Used by jobs that do not set their own timeout")
+]
+MaxRetries = Annotated[
+    int, Field(ge=0, le=20, description="Used by jobs that do not set their own")
+]
+RetryInitialDelay = Annotated[
+    int, Field(ge=1, le=3600, description="The longest wait before the first retry")
+]
+RetryMultiplier = Annotated[
+    float, Field(ge=1, le=10, description="How much longer each further wait can be")
+]
+RetryMaxDelay = Annotated[int, Field(ge=1, le=86400, description="No wait is longer than this")]
+
 
 class QueueCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=NAME_PATTERN, examples=["emails"])
-    default_timeout_seconds: int = Field(
-        default=300, ge=1, le=3600, description="Used by jobs that do not set their own timeout"
-    )
-    max_retries: int = Field(
-        default=5, ge=0, le=20, description="Used by jobs that do not set their own"
-    )
-    retry_initial_delay_seconds: int = Field(
-        default=5, ge=1, le=3600, description="The longest wait before the first retry"
-    )
-    retry_multiplier: float = Field(
-        default=2, ge=1, le=10, description="How much longer each further wait can be"
-    )
-    retry_max_delay_seconds: int = Field(
-        default=900, ge=1, le=86400, description="No wait is longer than this"
-    )
+    default_timeout_seconds: Timeout = 300
+    max_retries: MaxRetries = 5
+    retry_initial_delay_seconds: RetryInitialDelay = 5
+    retry_multiplier: RetryMultiplier = 2
+    retry_max_delay_seconds: RetryMaxDelay = 900
+
+
+# A TypedDict, because it holds only the fields that were sent.
+class QueueUpdate(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[misc]
+
+    default_timeout_seconds: Timeout
+    max_retries: MaxRetries
+    retry_initial_delay_seconds: RetryInitialDelay
+    retry_multiplier: RetryMultiplier
+    retry_max_delay_seconds: RetryMaxDelay
 
 
 class QueueOut(BaseModel):
@@ -87,6 +102,21 @@ def get_queue(
 ) -> QueueOut:
     with Session(request.app.state.engine) as session:
         return QueueOut.model_validate(queues.get_queue(session, application_id, name))
+
+
+@router.patch("/{name}", responses={404: {"model": ErrorBody}})
+def update_queue(
+    request: Request,
+    application_id: CurrentApplication,
+    name: Annotated[str, Path(pattern=NAME_PATTERN)],
+    body: QueueUpdate,
+) -> QueueOut:
+    """Change only the fields that are sent.
+
+    Existing jobs keep their timeout and retry count. New delays apply from the next failure.
+    """
+    with Session(request.app.state.engine) as session, session.begin():
+        return QueueOut.model_validate(queues.update_queue(session, application_id, name, **body))
 
 
 @router.post("/{name}/pause", responses={404: {"model": ErrorBody}})

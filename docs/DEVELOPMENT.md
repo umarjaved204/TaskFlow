@@ -128,6 +128,13 @@ A job's `priority` is 0 to 9, and 0 by default. Within a queue, the job with the
 - Priorities of different queues are not compared.
 - Postgres calculates `score` as a column of `jobs`, so it follows every change to `ready_at` by itself. Never calculate it anywhere else.
 
+## Changing a queue
+
+`PATCH /api/v1/queues/{name}` changes the default timeout and the [retry settings](#retries). Only the fields that are sent change. The name cannot change.
+
+- Jobs copy their timeout and `max_retries` when they are submitted, so existing jobs keep theirs.
+- Delays are read from the queue at each failure, so new ones apply from the next failure on. A job that is already `retrying` keeps its time.
+
 ## Pausing a queue
 
 `POST /api/v1/queues/{name}/pause` sets `paused_at`, and `/resume` clears it. Repeating either is harmless.

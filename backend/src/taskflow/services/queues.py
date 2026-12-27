@@ -1,8 +1,7 @@
 from collections.abc import Sequence
-from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Application, Queue
@@ -62,22 +61,24 @@ def list_queues(session: Session, application_id: UUID) -> Sequence[Queue]:
     ).all()
 
 
+def update_queue(session: Session, application_id: UUID, name: str, **changes: object) -> Queue:
+    """Change only the given columns. Jobs keep the settings they copied when submitted."""
+    if changes:
+        # This waits for claims that have begun, because they lock the queue.
+        session.execute(
+            update(Queue)
+            .where(Queue.application_id == application_id, Queue.name == name)
+            .values(**changes)
+        )
+    return get_queue(session, application_id, name)
+
+
 def pause_queue(session: Session, application_id: UUID, name: str) -> Queue:
     """Once this is committed, no job in the queue starts. The time of the first pause counts."""
-    return _set_paused_at(session, application_id, name, func.coalesce(Queue.paused_at, func.now()))
+    return update_queue(
+        session, application_id, name, paused_at=func.coalesce(Queue.paused_at, func.now())
+    )
 
 
 def resume_queue(session: Session, application_id: UUID, name: str) -> Queue:
-    return _set_paused_at(session, application_id, name, None)
-
-
-def _set_paused_at(
-    session: Session, application_id: UUID, name: str, value: ColumnElement[datetime] | None
-) -> Queue:
-    # This waits for claims that have begun, because they lock the queue.
-    session.execute(
-        update(Queue)
-        .where(Queue.application_id == application_id, Queue.name == name)
-        .values(paused_at=value)
-    )
-    return get_queue(session, application_id, name)
+    return update_queue(session, application_id, name, paused_at=None)

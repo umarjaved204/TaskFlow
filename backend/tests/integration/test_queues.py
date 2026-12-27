@@ -3,6 +3,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,10 +11,29 @@ from sqlalchemy import Engine, select, text
 
 from taskflow.api.app import create_app
 from taskflow.db.models import Application
+from taskflow.engine.claim import claim
+from taskflow.engine.finish import Outcome, finish
 
 type NewApp = Callable[[], dict[str, str]]
 
 URL = "/api/v1/queues"
+
+# Refused both when a queue is created and when it is changed.
+INVALID_SETTINGS: list[tuple[str, Any]] = [
+    ("default_timeout_seconds", 0),
+    ("default_timeout_seconds", 3601),
+    ("max_retries", -1),
+    ("max_retries", 21),
+    ("retry_initial_delay_seconds", 0),
+    ("retry_initial_delay_seconds", 3601),
+    ("retry_multiplier", 0.9),
+    ("retry_multiplier", 10.1),
+    ("retry_multiplier", "nan"),
+    ("retry_max_delay_seconds", 0),
+    ("retry_max_delay_seconds", 86401),
+    ("default_timeout", 60),
+    ("application_id", "someone-else"),
+]
 
 
 def names(client: TestClient, headers: dict[str, str]) -> list[str]:
@@ -59,6 +79,85 @@ def test_pause_and_resume_can_be_repeated(new_app: NewApp, client: TestClient) -
     for _ in range(2):
         resumed = client.post(f"{URL}/q/resume", headers=app)
         assert (resumed.status_code, resumed.json()) == (200, created)
+
+
+def test_an_update_changes_only_the_fields_that_are_sent(
+    new_app: NewApp, client: TestClient
+) -> None:
+    app, other = new_app(), new_app()
+    expected = client.post(URL, headers=app, json={"name": "q", "max_retries": 7}).json()
+    bystander = client.post(URL, headers=app, json={"name": "bystander"}).json()
+    changes: list[dict[str, Any]] = [
+        {"default_timeout_seconds": 60},
+        {"max_retries": 0},
+        {"retry_initial_delay_seconds": 10, "retry_multiplier": 1.5},
+        {"retry_max_delay_seconds": 86400},
+        {},
+    ]
+    for change in changes:
+        expected |= change
+        updated = client.patch(f"{URL}/q", headers=app, json=change)
+        assert (updated.status_code, updated.json()) == (200, expected)
+        assert client.get(f"{URL}/q", headers=app).json() == expected
+
+    theirs = client.patch(f"{URL}/q", headers=other, json={"max_retries": 1})
+    missing = client.patch(f"{URL}/missing", headers=app, json={"max_retries": 1})
+    assert (theirs.status_code, missing.status_code) == (404, 404)
+    assert theirs.json() == missing.json()
+    assert client.get(f"{URL}/q", headers=app).json() == expected
+    assert client.get(f"{URL}/bystander", headers=app).json() == bystander
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [*INVALID_SETTINGS, ("name", "renamed"), ("max_retries", None), ("paused_at", None)],
+)
+def test_an_invalid_update_changes_nothing(
+    new_app: NewApp, client: TestClient, field: str, value: object
+) -> None:
+    app = new_app()
+    created = client.post(URL, headers=app, json={"name": "q"}).json()
+    # The valid field must not be stored either.
+    valid = "retry_multiplier" if field != "retry_multiplier" else "max_retries"
+    response = client.patch(f"{URL}/q", headers=app, json={valid: 3, field: value})
+    assert response.status_code == 422
+    assert [detail["field"] for detail in response.json()["error"]["details"]] == [f"body.{field}"]
+    assert client.get(f"{URL}/q", headers=app).json() == created
+
+
+def test_existing_jobs_keep_their_settings_but_use_new_delays(
+    engine: Engine, new_app: NewApp, client: TestClient, worker_id: UUID
+) -> None:
+    app = new_app()
+    client.post(URL, headers=app, json={"name": "q"})
+
+    def submit() -> UUID:
+        job = client.post("/api/v1/jobs", headers=app, json={"queue": "q", "task": "t"})
+        return UUID(job.json()["id"])
+
+    def settings(job_id: UUID) -> tuple[int, int]:
+        job = client.get(f"/api/v1/jobs/{job_id}", headers=app).json()
+        return job["timeout_seconds"], job["max_retries"]
+
+    def fail(job_id: UUID) -> float:
+        """Run the job, let it fail and return the wait before its first retry."""
+        claimed = claim(engine, worker_id, job_id)
+        assert claimed is not None
+        assert finish(engine, claimed, Outcome(error_type="ValueError")) == "retrying"
+        history = client.get(f"/api/v1/jobs/{job_id}/attempts", headers=app).json()["items"]
+        return float(history[0]["retry_delay_seconds"])
+
+    before, waiting = submit(), submit()
+    assert 2.5 <= fail(before) <= 5
+    change = {
+        "default_timeout_seconds": 60,
+        "max_retries": 1,
+        "retry_initial_delay_seconds": 100,
+    }
+    assert client.patch(f"{URL}/q", headers=app, json=change).status_code == 200
+    assert settings(before) == settings(waiting) == (300, 5)
+    assert settings(submit()) == (60, 1)
+    assert 50 <= fail(waiting) <= 100
 
 
 def test_a_duplicate_name_is_a_conflict_and_changes_nothing(
@@ -166,19 +265,7 @@ def test_another_applications_queue_is_invisible(new_app: NewApp, client: TestCl
         ({"name": "trailing\n"}, "body.name"),
         ({"name": "nul\x00"}, "body.name"),
         ({"name": "x" * 64}, "body.name"),
-        ({"name": "ok", "default_timeout_seconds": 0}, "body.default_timeout_seconds"),
-        ({"name": "ok", "default_timeout_seconds": 3601}, "body.default_timeout_seconds"),
-        ({"name": "ok", "max_retries": -1}, "body.max_retries"),
-        ({"name": "ok", "max_retries": 21}, "body.max_retries"),
-        ({"name": "ok", "retry_initial_delay_seconds": 0}, "body.retry_initial_delay_seconds"),
-        ({"name": "ok", "retry_initial_delay_seconds": 3601}, "body.retry_initial_delay_seconds"),
-        ({"name": "ok", "retry_multiplier": 0.9}, "body.retry_multiplier"),
-        ({"name": "ok", "retry_multiplier": 10.1}, "body.retry_multiplier"),
-        ({"name": "ok", "retry_multiplier": "nan"}, "body.retry_multiplier"),
-        ({"name": "ok", "retry_max_delay_seconds": 0}, "body.retry_max_delay_seconds"),
-        ({"name": "ok", "retry_max_delay_seconds": 86401}, "body.retry_max_delay_seconds"),
-        ({"name": "ok", "default_timeout": 60}, "body.default_timeout"),
-        ({"name": "ok", "application_id": "someone-else"}, "body.application_id"),
+        *(({"name": "ok", field: value}, f"body.{field}") for field, value in INVALID_SETTINGS),
     ],
 )
 def test_invalid_queues_are_refused(
