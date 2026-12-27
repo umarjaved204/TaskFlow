@@ -86,7 +86,7 @@ Clients send the key as `Authorization: Bearer <key>`.
 
 The `audit_log` table records who changed what: applications, API keys, queues and schedules, and jobs that were cancelled or retried. Submitting a job is not recorded, because the job is its own record.
 
-- `actor` is `cli` for the commands above and `api_key:<prefix>` for a request with a key.
+- `actor` is `cli` for the commands above, `api_key:<prefix>` for a request with a key and `admin` for the [admin API](#admin-api).
 - `settings` holds what was sent to create or change a queue or schedule, never a payload. It shows new values, not old ones.
 - `record(...)` in `taskflow/services/audit.py` adds the record in the transaction that makes the change, so there is never one without the other.
 - A request that is refused, or that changes nothing, such as pausing a paused queue, leaves no record. A `PATCH` that sends a value the queue already has does leave one.
@@ -112,6 +112,27 @@ To turn it on:
 - Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
 - Behind a proxy, set `TASKFLOW_TRUSTED_PROXIES` to its address. Never use `*` if clients can also reach the API directly: they could then invent addresses.
+
+## Admin API
+
+Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#admin-sign-in).
+
+| Route | What it does |
+|---|---|
+| `/applications` | List and create applications |
+| `/applications/{id}` | Get one. `POST` to `/disable` or `/enable` to [stop it or let it carry on](#disabling-an-application) |
+| `/applications/{id}/keys` | List and create API keys. `POST` to `/{prefix}/revoke` to revoke one |
+| `/applications/{id}/queues` | Read, change, pause and resume its queues |
+| `/applications/{id}/jobs` | Read, cancel and retry its jobs |
+| `/applications/{id}/schedules` | Read, pause, resume and delete its schedules |
+| `/workers` | List workers with their [state and busy slots](#worker-status) |
+| `/audit` | List [audit records](#audit-log), optionally of one `application_id` |
+
+- Queue, job and schedule routes run their `/api/v1` counterparts (`taskflow/api/admin/resources.py`), so both have the same rules and give the same answers. The admin cannot create queues, jobs or schedules.
+- Only admin routes take the application from the address. In `/api/v1` it comes from the key and nothing else.
+- A new key is in the answer that creates it and in no later one.
+- Applications, keys, jobs, workers and audit records are paged with `limit` and `cursor`, newest first. Queues and schedules are not, because their number is capped.
+- Every admin answer, also an error, has `Cache-Control: no-store`.
 
 ## Logs
 
