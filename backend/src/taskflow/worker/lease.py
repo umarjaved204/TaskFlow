@@ -1,6 +1,6 @@
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Event, Lock
 
@@ -60,12 +60,14 @@ class Heartbeat:
             with self._lock:
                 self._leases.remove(lease)
 
-    def run(self) -> None:
+    def run(self, report: Callable[[], None] = lambda: None) -> None:
+        """Renew every RENEW_SECONDS, and call report after each renewal, even one of no leases."""
         wait = RENEW_SECONDS
         while not self._stop.wait(wait):
             try:
                 self.renew_all()
                 wait = RENEW_SECONDS
+                report()  # last, so that it cannot hold up a renewal that is due
             except Exception as error:  # without this thread, every job would be stopped
                 logger.warning("Could not renew the leases: %s", type(error).__name__)
                 wait = RETRY_SECONDS

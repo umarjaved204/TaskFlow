@@ -7,7 +7,7 @@ from threading import Thread
 from uuid import UUID
 
 from redis import Redis, RedisError
-from sqlalchemy import Engine, insert, select
+from sqlalchemy import Engine, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from taskflow.db.models import Application, Queue, Worker
@@ -37,6 +37,7 @@ class Supervisor:
         shutdown_seconds: float,
     ) -> None:
         self._engine = engine
+        self._heartbeat_engine = heartbeat_engine
         self._heartbeat = Heartbeat(heartbeat_engine)
         self._redis = redis
         self._modules = modules
@@ -60,7 +61,9 @@ class Supervisor:
     def run(self) -> None:
         with self._engine.begin() as connection:
             worker_id = connection.execute(
-                insert(Worker).values(host=socket.gethostname()[:255]).returning(Worker.id)
+                insert(Worker)
+                .values(host=socket.gethostname()[:255], slots=self._slots)
+                .returning(Worker.id)
             ).scalar_one()
         with log_context(worker_id=worker_id):
             logger.info("Worker started", extra={"fields": {"slots": self._slots}})
@@ -79,10 +82,12 @@ class Supervisor:
                     refresh_at = time.monotonic() + REFRESH_SECONDS
                 time.sleep(CHECK_SECONDS)
             logger.info("Worker stopping; running jobs may finish")
+            self._report(self._engine, worker_id)  # now, not at the next heartbeat
             for slot in slots:
                 slot.join()
             self._heartbeat.stop()  # only now: until then, running jobs need their leases
             heartbeat.join(10)  # it may be in the middle of a renewal
+            self._report(self._engine, worker_id, stopped=True)
             logger.info("Worker stopped")
 
     def _refresh_queues(self) -> None:
@@ -98,7 +103,20 @@ class Supervisor:
 
     def _run_heartbeat(self, worker_id: UUID) -> None:
         with log_context(worker_id=worker_id):
-            self._heartbeat.run()
+            self._heartbeat.run(lambda: self._report(self._heartbeat_engine, worker_id))
+
+    def _report(self, engine: Engine, worker_id: UUID, *, stopped: bool = False) -> None:
+        """Say that this worker is alive, and whether it is stopping or has stopped."""
+        change = update(Worker).where(Worker.id == worker_id).values(last_seen_at=func.now())
+        if self._stopping:
+            change = change.values(stopping_at=func.coalesce(Worker.stopping_at, func.now()))
+        if stopped:
+            change = change.values(stopped_at=func.now())
+        try:
+            with engine.begin() as connection:
+                connection.execute(change)
+        except SQLAlchemyError as error:
+            logger.warning("Could not report the worker's status: %s", type(error).__name__)
 
     def _run_slot(self, worker_id: UUID) -> None:
         child = Child(self._modules, worker_id)

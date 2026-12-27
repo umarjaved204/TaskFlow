@@ -239,7 +239,7 @@ def add_jobs() -> Callable[..., set[str]]:
 @pytest.fixture
 def worker_id(engine: Engine) -> UUID:
     with Session(engine) as session, session.begin():
-        worker = Worker(host="test")
+        worker = Worker(host="test", slots=1)
         session.add(worker)
         session.flush()
         return worker.id

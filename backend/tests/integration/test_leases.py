@@ -15,7 +15,7 @@ from sqlalchemy.exc import OperationalError
 from taskflow.broker import ready
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
-from taskflow.db.models import Job, JobAttempt
+from taskflow.db.models import Job, JobAttempt, Worker
 from taskflow.domain.states import JobStatus
 from taskflow.engine import claim as claim_module
 from taskflow.engine.claim import Claim, renew
@@ -342,6 +342,44 @@ def running_supervisor(
     assert not thread.is_alive()
     slots.dispose()
     heartbeat.dispose()
+
+
+def test_leases_are_renewed_while_the_sign_of_life_cannot_be_saved(
+    engine: Engine,
+    redis: Redis,
+    supervisor: tuple[Supervisor, Thread],
+    new_queue: Callable[[], UUID],
+    add_jobs: AddJobs,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(claim_module, "LEASE", timedelta(seconds=1.5))
+
+    def last_seen() -> Any:
+        with engine.connect() as connection:
+            return connection.scalar(select(Worker.last_seen_at))
+
+    eventually(lambda: last_seen() is not None)  # it has registered
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE workers ADD CONSTRAINT b CHECK (false) NOT VALID"))
+    try:
+        [added] = add_jobs(engine, new_queue())
+        job_id = UUID(added)
+        with engine.begin() as connection:
+            connection.execute(update(Job).values(task="sleep", payload=4))
+        dispatch_batch(engine, redis)
+        eventually(lambda: get(engine, job_id).status == "running")
+        before = last_seen()
+        while (job := get(engine, job_id)).status == "running":
+            assert job.leased
+            time.sleep(0.05)
+        assert (job.status, job.attempt) == ("completed", 1)
+        assert last_seen() == before
+        assert "Could not report the worker's status" in caplog.text
+        assert "Could not renew the leases" not in caplog.text
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE workers DROP CONSTRAINT b"))
 
 
 def test_stopping_lets_a_job_longer_than_its_lease_finish(
