@@ -41,6 +41,9 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
 | `TASKFLOW_MAX_SCHEDULES_PER_APPLICATION` | API | Default 100. Lowering it removes nothing; it only stops new schedules |
+| `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
+| `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
+| `TASKFLOW_TRUSTED_PROXIES` | API | Addresses of proxies whose `X-Forwarded-For` header to believe, separated by commas. Default: none |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
@@ -66,6 +69,26 @@ Run these in the API container, or as `uv run python -m taskflow.admin ...` from
 - Revoke a key, using the prefix from the list: `docker compose exec api python -m taskflow.admin revoke-key 0a1b2c3d4e5f`
 
 Clients send the key as `Authorization: Bearer <key>`. Creating and revoking are recorded in the `audit_log` table, in the same transaction as the change.
+
+## Admin sign-in
+
+The dashboard is not built yet. Its sign-in works at `/api/admin/v1/session`: `POST` signs in, `GET` reads the session and `DELETE` signs out.
+
+To turn it on:
+
+1. Run `docker compose exec api python -m taskflow.admin hash-password` and type a password of at least 12 characters.
+2. Put the line it prints in `.env`, as `TASKFLOW_ADMIN_PASSWORD_HASH=scrypt:...`.
+3. Run `docker compose up --detach`.
+
+- The parts of the hash are separated by `:`. The usual `$` would not work, because Compose reads it as a variable.
+- If the hash is missing or damaged, only sign-in is off. It answers `503`, and client apps notice nothing.
+- The session is a random token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. It lasts 12 hours. Postgres holds only a hash of it, so signing out really ends it. Setting a new password hash ends every session.
+- `require_admin(...)` in `taskflow/api/admin/auth.py` protects every other admin route. It is attached in `create_app()`, to the router and not to each route. Requests that change something also need an allowed `Origin` and the session's `X-CSRF-Token`.
+- API keys do not work on admin routes, and the cookie does not work on `/api/v1`.
+- An address gets 5 attempts in 15 minutes, and all addresses together get 100. Then sign-in answers `429`. Attempts are counted in Postgres before the password is checked. If they cannot be counted, nobody can sign in. A success clears the count of its address.
+- Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working.
+- One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
+- Behind a proxy, set `TASKFLOW_TRUSTED_PROXIES` to its address. Never use `*` if clients can also reach the API directly: they could then invent addresses.
 
 ## Logs
 
