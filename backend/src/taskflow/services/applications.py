@@ -1,12 +1,12 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Application
+from taskflow.db.models import Application, Queue
 from taskflow.services import audit
-from taskflow.services.errors import ConflictError
+from taskflow.services.errors import ConflictError, NotFoundError
 
 
 def create_application(session: Session, name: str, *, actor: str) -> Application:
@@ -24,6 +24,61 @@ def create_application(session: Session, name: str, *, actor: str) -> Applicatio
         target=f"application:{application.id}",
     )
     return application
+
+
+def find_application(session: Session, name: str) -> UUID:
+    application_id = session.scalar(select(Application.id).where(Application.name == name))
+    if application_id is None:
+        raise NotFoundError(f"There is no application named {name!r}.")
+    return application_id
+
+
+def disable_application(session: Session, application_id: UUID, *, actor: str) -> None:
+    """Once this is committed, no job of the application starts. Running ones carry on.
+
+    Its keys are refused, and its schedules create no more jobs. Repeating this is harmless.
+    """
+    lock_application(session, application_id)  # so that no queue is added meanwhile
+    # A claim holds its queue's lock while it looks at the application. So this waits for claims
+    # that have begun, and later ones wait for this.
+    session.execute(
+        select(Queue.id)
+        .where(Queue.application_id == application_id)
+        .order_by(Queue.id)
+        .with_for_update(key_share=True)
+    )
+    disabled = session.scalar(
+        update(Application)
+        .where(Application.id == application_id, Application.disabled_at.is_(None))
+        .values(disabled_at=func.now())
+        .returning(Application.id)
+    )
+    if disabled is not None:
+        audit.record(
+            session,
+            application_id,
+            actor=actor,
+            action="application.disable",
+            target=f"application:{application_id}",
+        )
+
+
+def enable_application(session: Session, application_id: UUID, *, actor: str) -> None:
+    """Carry on. A schedule that came due meanwhile fires once, as after any downtime."""
+    enabled = session.scalar(
+        update(Application)
+        .where(Application.id == application_id, Application.disabled_at.is_not(None))
+        .values(disabled_at=None)
+        .returning(Application.id)
+    )
+    if enabled is not None:
+        audit.record(
+            session,
+            application_id,
+            actor=actor,
+            action="application.enable",
+            target=f"application:{application_id}",
+        )
 
 
 def lock_application(session: Session, application_id: UUID) -> None:

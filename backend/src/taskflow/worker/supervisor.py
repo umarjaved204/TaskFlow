@@ -10,7 +10,7 @@ from redis import Redis, RedisError
 from sqlalchemy import Engine, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from taskflow.db.models import Queue, Worker
+from taskflow.db.models import Application, Queue, Worker
 from taskflow.observability.logs import log_context
 from taskflow.worker.child import Child
 from taskflow.worker.lease import Heartbeat
@@ -23,7 +23,8 @@ CHECK_SECONDS = 0.5
 
 
 class Supervisor:
-    """A worker process: several slots, each in its own thread, for all queues but paused ones."""
+    """A worker process: several slots, each in its own thread, for all queues but those that are
+    paused or belong to a disabled application."""
 
     def __init__(
         self,
@@ -88,7 +89,9 @@ class Supervisor:
         try:
             with self._engine.connect() as connection:
                 self._queue_ids = connection.scalars(
-                    select(Queue.id).where(Queue.paused_at.is_(None))
+                    select(Queue.id)
+                    .join(Application)
+                    .where(Queue.paused_at.is_(None), Application.disabled_at.is_(None))
                 ).all()
         except SQLAlchemyError:
             logger.warning("Could not read the queues; using the last list", exc_info=True)

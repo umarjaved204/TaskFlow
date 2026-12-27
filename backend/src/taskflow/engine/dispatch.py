@@ -4,7 +4,7 @@ from redis import Redis
 from sqlalchemy import Engine, exists, func, select
 
 from taskflow.broker import ready
-from taskflow.db.models import Job, Queue
+from taskflow.db.models import Application, Job, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine.transitions import transition
 
@@ -12,15 +12,20 @@ BATCH_SIZE = 500  # per queue
 
 
 def dispatch_batch(engine: Engine, redis: Redis) -> int:
-    """Dispatch one batch from every queue that has pending jobs and is not paused.
+    """Dispatch one batch from every queue that has pending jobs.
+
+    Passes over paused queues and disabled applications.
 
     Returns how many jobs there were.
     """
     redis.ping()  # fail here, before locking any rows
     with engine.connect() as connection:
         queue_ids = connection.scalars(
-            select(Queue.id).where(
+            select(Queue.id)
+            .join(Application)
+            .where(
                 Queue.paused_at.is_(None),
+                Application.disabled_at.is_(None),
                 exists().where(Job.queue_id == Queue.id, Job.status == JobStatus.PENDING),
             )
         ).all()
@@ -36,9 +41,10 @@ def dispatch_queue(engine: Engine, redis: Redis, queue_id: UUID) -> int:
     with engine.begin() as connection:
         # Before the jobs, as in a claim. One dispatcher at a time, or two would fill the same room.
         limited = connection.execute(
-            select(Queue.paused_at, Queue.concurrency_limit)
+            select(Queue.paused_at, Queue.concurrency_limit, Application.disabled_at)
+            .join(Application)
             .where(Queue.id == queue_id, Queue.concurrency_limit.is_not(None))
-            .with_for_update(key_share=True)
+            .with_for_update(key_share=True, of=Queue)
         ).one_or_none()
         if limited is not None:
             # A separate query, so that it counts from after the lock was granted.
@@ -48,7 +54,7 @@ def dispatch_queue(engine: Engine, redis: Redis, queue_id: UUID) -> int:
                 )
             ).scalar_one()
             room = min(BATCH_SIZE, limited.concurrency_limit - active)
-            if limited.paused_at is not None or room <= 0:
+            if limited.paused_at or limited.disabled_at or room <= 0:
                 return 0
         jobs = connection.execute(
             select(Job.id, Job.queue_id, Job.score)

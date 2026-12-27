@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.db.models import ApiKey, Application
 from taskflow.services import audit
+from taskflow.services.applications import find_application
 from taskflow.services.errors import NotFoundError
 
 # tf_<prefix>_<secret>. The prefix finds the row; only the secret proves anything.
@@ -63,18 +64,11 @@ def authenticate(session: Session, key: str) -> Caller | None:
     return Caller(application_id, f"api_key:{prefix}")
 
 
-def _application_id(session: Session, name: str) -> UUID:
-    application_id = session.scalar(select(Application.id).where(Application.name == name))
-    if application_id is None:
-        raise NotFoundError(f"There is no application named {name!r}.")
-    return application_id
-
-
 def create_key(
     session: Session, application: str, name: str, *, expires_at: datetime | None, actor: str
 ) -> str:
     """Return the full key. This is the only time it exists outside the caller's hands."""
-    application_id = _application_id(session, application)
+    application_id = find_application(session, application)
     new = generate_key()
     session.add(
         ApiKey(
@@ -96,7 +90,7 @@ def create_key(
 
 
 def list_keys(session: Session, application: str) -> Sequence[ApiKey]:
-    application_id = _application_id(session, application)
+    application_id = find_application(session, application)
     return session.scalars(
         select(ApiKey).where(ApiKey.application_id == application_id).order_by(ApiKey.id)
     ).all()

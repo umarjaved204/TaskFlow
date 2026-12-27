@@ -16,11 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy import Engine, func, select, text, update
+from sqlalchemy.orm import Session
 
+from taskflow.broker import ready
 from taskflow.db.models import Job, JobAttempt, Queue, Worker
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
+from taskflow.services.applications import disable_application, enable_application
 
 type AddJobs = Callable[..., set[str]]
 
@@ -208,6 +211,37 @@ def test_a_worker_leaves_a_paused_queue_alone_until_it_is_resumed(
     assert statuses(waiting) == {"pending"}
     client.post("/api/v1/queues/q/resume", headers=app)
     eventually(lambda: statuses(waiting) == {"completed"}, log)
+    assert {line["level"] for line in lines(log)} == {"info"}
+
+
+def test_a_worker_drops_the_queues_of_a_disabled_application(
+    engine: Engine, redis: Redis, log: Path, client: TestClient, new_app: Callable[[], Any]
+) -> None:
+    app = new_app()
+    client.post("/api/v1/queues", headers=app, json={"name": "q"})
+    with engine.connect() as connection:
+        queue = connection.execute(select(Queue.id, Queue.application_id)).one()
+
+    def submit() -> UUID:
+        body = {"queue": "q", "task": "echo"}
+        return UUID(client.post("/api/v1/jobs", headers=app, json=body).json()["id"])
+
+    def status(job_id: UUID) -> str:
+        with engine.connect() as connection:
+            return connection.execute(select(Job.status).where(Job.id == job_id)).scalar_one()
+
+    first = submit()
+    eventually(lambda: status(first) == "completed", log)
+    with Session(engine) as session, session.begin():
+        disable_application(session, queue.application_id, actor="test")
+    time.sleep(8)  # long enough to read the queues again and to end a pop that had begun
+    ready.push(redis, [(first, queue.id, 0.0)])
+    time.sleep(3)
+    assert redis.zcard(ready.key(queue.id)) == 1  # nobody pops from it any more
+    with Session(engine) as session, session.begin():
+        enable_application(session, queue.application_id, actor="test")
+    second = submit()
+    eventually(lambda: status(second) == "completed", log)
     assert {line["level"] for line in lines(log)} == {"info"}
 
 

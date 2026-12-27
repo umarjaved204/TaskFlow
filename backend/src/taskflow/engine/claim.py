@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, func, insert, select, tuple_, update
 
-from taskflow.db.models import Job, JobAttempt, Queue
+from taskflow.db.models import Application, Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
 from taskflow.engine.transitions import park, transition
 
@@ -26,13 +26,17 @@ class Claim:
 
 
 class ClaimRefusedError(Exception):
-    """The job's queue is paused or full. The job is pending again, unless its ID was outdated."""
+    """The job's queue is paused or full, or its application is disabled.
+
+    The job is pending again, unless its ID was outdated.
+    """
 
 
 def claim(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim | None:
     """Take the job for this worker, or return None if it is no longer waiting to run.
 
-    Raises ClaimRefusedError if its queue is paused, or already runs as many jobs as it may.
+    Raises ClaimRefusedError if its queue is paused or already runs as many jobs as it may, or if
+    its application is disabled.
 
     If the dispatcher has the row locked, this waits for it. Never use SKIP LOCKED here: the job's
     ID has already left Redis, so skipping the job would lose it.
@@ -41,17 +45,30 @@ def claim(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim | None:
         # The queue first, then the job. Claims from one queue take turns, and pausing it waits for
         # its turn too, so no job starts after that. The lock does not hold up submissions.
         queue = connection.execute(
-            select(Queue.id, Queue.paused_at, Queue.concurrency_limit)
+            select(Queue.id, Queue.application_id, Queue.paused_at, Queue.concurrency_limit)
             .where(Queue.id == select(Job.queue_id).where(Job.id == job_id).scalar_subquery())
             .with_for_update(key_share=True)
         ).one_or_none()
         if queue is None:
             return None
         limit = queue.concurrency_limit
-        if queue.paused_at is None and (limit is None or _running(connection, queue.id) < limit):
+        if (
+            queue.paused_at is None
+            and not _is_disabled(connection, queue.application_id)
+            and (limit is None or _running(connection, queue.id) < limit)
+        ):
             return _start(connection, worker_id, job_id, limited=limit is not None)
         connection.execute(park(job_id))
     raise ClaimRefusedError  # after the block, or it would undo the parking
+
+
+def _is_disabled(connection: Connection, application_id: UUID) -> bool:
+    """Call it with the queue locked, as disabling locks the queues too.
+
+    Like _running, it must not be merged into the query that takes the lock.
+    """
+    query = select(Application.disabled_at.is_not(None)).where(Application.id == application_id)
+    return connection.execute(query).scalar_one()
 
 
 def _running(connection: Connection, queue_id: UUID) -> int:
