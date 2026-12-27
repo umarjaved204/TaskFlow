@@ -63,7 +63,7 @@ def test_keys_are_listed_for_one_application_only(engine: Engine) -> None:
     keys = [new_key(engine, app_a), new_key(engine, app_a)]
     new_key(engine, app_b)
     with Session(engine) as session:
-        assert [k.prefix for k in list_keys(session, app_a)] == [key[3:15] for key in keys]
+        assert [k.prefix for k in list_keys(session, app_a)] == [key[3:15] for key in keys[::-1]]
 
 
 def test_mistakes_are_refused(engine: Engine) -> None:

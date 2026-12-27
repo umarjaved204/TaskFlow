@@ -14,6 +14,7 @@ from taskflow.db.models import ApiKey, Application
 from taskflow.services import audit
 from taskflow.services.applications import find_application
 from taskflow.services.errors import NotFoundError
+from taskflow.services.paging import newest_first
 
 # tf_<prefix>_<secret>. The prefix finds the row; only the secret proves anything.
 _KEY = re.compile(r"tf_([0-9a-f]{12})_([A-Za-z0-9_-]{43})")
@@ -89,22 +90,27 @@ def create_key(
     return new.key
 
 
-def list_keys(session: Session, application: str) -> Sequence[ApiKey]:
-    application_id = find_application(session, application)
-    return session.scalars(
-        select(ApiKey).where(ApiKey.application_id == application_id).order_by(ApiKey.id)
-    ).all()
+def list_keys(
+    session: Session, application: str, *, before: UUID | None = None, limit: int | None = None
+) -> Sequence[ApiKey]:
+    """Newest first."""
+    query = select(ApiKey).where(ApiKey.application_id == find_application(session, application))
+    return session.scalars(newest_first(query, ApiKey.id, before, limit)).all()
 
 
-def revoke_key(session: Session, prefix: str, *, actor: str) -> None:
-    application_id = session.scalar(
+def revoke_key(
+    session: Session, prefix: str, *, actor: str, application_id: UUID | None = None
+) -> None:
+    """With an application_id, only a key of that application can be revoked."""
+    revoke = (
         update(ApiKey)
         .where(ApiKey.prefix == prefix, ApiKey.revoked_at.is_(None))
         .values(revoked_at=func.now())
         .returning(ApiKey.application_id)
     )
-    if application_id is None:
+    if application_id is not None:
+        revoke = revoke.where(ApiKey.application_id == application_id)
+    owner = session.scalar(revoke)
+    if owner is None:
         raise NotFoundError(f"There is no unrevoked key with prefix {prefix!r}.")
-    audit.record(
-        session, application_id, actor=actor, action="api_key.revoke", target=f"api_key:{prefix}"
-    )
+    audit.record(session, owner, actor=actor, action="api_key.revoke", target=f"api_key:{prefix}")

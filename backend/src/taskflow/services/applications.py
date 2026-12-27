@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 from taskflow.db.models import Application, Queue
 from taskflow.services import audit
 from taskflow.services.errors import ConflictError, NotFoundError
+from taskflow.services.paging import newest_first
 
 
 def create_application(session: Session, name: str, *, actor: str) -> Application:
@@ -31,6 +33,19 @@ def find_application(session: Session, name: str) -> UUID:
     if application_id is None:
         raise NotFoundError(f"There is no application named {name!r}.")
     return application_id
+
+
+def get_application(session: Session, application_id: UUID) -> Application:
+    application = session.get(Application, application_id)
+    if application is None:
+        raise NotFoundError("There is no such application.")
+    return application
+
+
+def list_applications(
+    session: Session, *, before: UUID | None, limit: int
+) -> Sequence[Application]:
+    return session.scalars(newest_first(select(Application), Application.id, before, limit)).all()
 
 
 def disable_application(session: Session, application_id: UUID, *, actor: str) -> None:

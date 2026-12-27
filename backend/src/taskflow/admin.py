@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.config import Settings
 from taskflow.db.models import ApiKey
+from taskflow.domain.names import clean_name
 from taskflow.domain.passwords import PasswordHash
 from taskflow.services.api_keys import create_key, list_keys, revoke_key
 from taskflow.services.applications import (
@@ -26,10 +27,10 @@ ACTOR = "cli"
 
 
 def _name(value: str) -> str:
-    value = value.strip()
-    if not 1 <= len(value) <= 100 or not value.isprintable():
-        raise argparse.ArgumentTypeError("must be 1 to 100 printable characters")
-    return value
+    try:
+        return clean_name(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def _days(value: str) -> int:
@@ -114,7 +115,8 @@ def _run(session: Session, args: argparse.Namespace) -> list[str]:
         case "list-keys":
             now = datetime.now(UTC)
             header = f"{'PREFIX':<12}  {'STATUS':<7}  {'CREATED':<10}  {'EXPIRES':<10}  NAME"
-            return [header, *(_describe(key, now) for key in list_keys(session, args.application))]
+            keys = reversed(list_keys(session, args.application))  # oldest first
+            return [header, *(_describe(key, now) for key in keys)]
         case _:
             revoke_key(session, args.prefix, actor=ACTOR)
             return []
