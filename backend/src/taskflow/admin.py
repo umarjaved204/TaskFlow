@@ -1,6 +1,7 @@
 """Commands for the person who runs TaskFlow: python -m taskflow.admin --help"""
 
 import argparse
+import getpass
 import io
 import sys
 from collections.abc import Sequence
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.config import Settings
 from taskflow.db.models import ApiKey
+from taskflow.domain.passwords import PasswordHash
 from taskflow.services.api_keys import create_key, list_keys, revoke_key
 from taskflow.services.applications import create_application
 from taskflow.services.errors import ConflictError, NotFoundError
@@ -48,7 +50,25 @@ def _parser() -> argparse.ArgumentParser:
 
     command = commands.add_parser("revoke-key", help="stop a key from working, permanently")
     command.add_argument("prefix", help="the key's prefix, from list-keys")
+
+    commands.add_parser("hash-password", help="turn the dashboard's password into a hash for .env")
     return parser
+
+
+def _hash_password() -> int:
+    if sys.stdin.isatty():
+        password = getpass.getpass("New dashboard password: ")
+        if getpass.getpass("Once more: ") != password:
+            print("The two passwords differ.", file=sys.stderr)
+            return 1
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    if not 12 <= len(password) <= 1024:
+        print("The password must have 12 to 1024 characters.", file=sys.stderr)
+        return 1
+    print(PasswordHash.create(password))
+    print("Set this as TASKFLOW_ADMIN_PASSWORD_HASH, then restart the API.", file=sys.stderr)
+    return 0
 
 
 def _describe(key: ApiKey, now: datetime) -> str:
@@ -84,6 +104,8 @@ def _run(session: Session, args: argparse.Namespace) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "hash-password":  # needs no database
+        return _hash_password()
     engine = create_engine(Settings().database_url.get_secret_value(), hide_parameters=True)
     try:
         with Session(engine) as session, session.begin():

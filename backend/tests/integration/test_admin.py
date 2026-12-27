@@ -1,4 +1,6 @@
+import io
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -6,6 +8,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from taskflow.admin import main
+from taskflow.domain.passwords import PasswordHash
 from taskflow.services.api_keys import authenticate
 
 
@@ -92,3 +95,28 @@ def test_bad_arguments_are_rejected_before_the_database(argv: list[str]) -> None
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
     assert exit_info.value.code == 2
+
+
+def test_hash_password_reads_a_pipe_and_prints_only_the_hash(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TASKFLOW_DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:1/x")
+    monkeypatch.setattr("sys.stdin", io.StringIO("a long password\r\n"))
+    assert main(["hash-password"]) == 0
+    output = capsys.readouterr()
+    assert PasswordHash.parse(output.out.strip()).matches("a long password")
+    assert "a long password" not in output.out + output.err
+
+
+def test_hash_password_asks_twice(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    for answers, code in (
+        (["a long password", "a long password"], 0),
+        (["a long password", "a long passwork"], 1),
+        (["too short", "too short"], 1),
+    ):
+        monkeypatch.setattr("getpass.getpass", Mock(side_effect=answers))
+        assert main(["hash-password"]) == code
+        assert bool(capsys.readouterr().out) is (code == 0)
