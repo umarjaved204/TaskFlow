@@ -339,6 +339,23 @@ To run one outside Compose, use `uv run python -m taskflow.worker` from `backend
 - Without Compose, start containers with `docker run --init`. Otherwise a stop signal in the first second or so, while Python is starting, is ignored.
 - If a worker is killed or loses its lease, its job is [taken back](#lost-workers) once the lease expires.
 
+### Worker status
+
+Each worker's row in `workers` holds its number of slots, a sign of life (`last_seen_at`), and when it began and finished stopping. `list_workers(...)` in `taskflow/services/workers.py` works out the rest when it is read, by the database clock:
+
+| State | Meaning |
+|---|---|
+| `active` | It reported in the last 30 s |
+| `draining` | It was told to stop, and its running jobs may finish |
+| `stopped` | It stopped normally |
+| `dead` | Silent for more than 30 s, without having stopped |
+
+- The thread that renews leases also reports every 10 s, with or without jobs. It reports after renewing, and a report that fails is only logged, so leases are still renewed.
+- `dead` means silent, not certainly gone. A worker that was frozen or cut off is `active` again after its next report.
+- Busy slots are the worker's running jobs whose latest attempt is its own and whose lease has not expired. A job it has lost is not counted.
+- If Postgres is unreachable at the very end of a shutdown, the worker shows as `dead` instead of `stopped`.
+- Workers from before migration `0025` show as `dead` with 0 slots, even if they stopped normally.
+
 ## Handlers
 
 A handler is a function registered under the task name that jobs are submitted with. It returns a JSON value of up to 256 KB.

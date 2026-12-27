@@ -38,6 +38,15 @@ class AttemptOutcome(StrEnum):
     CANCELLED = "cancelled"  # it did not succeed, and the job had been asked to stop
 
 
+class WorkerState(StrEnum):
+    """Never stored. It is worked out from what the worker last reported."""
+
+    ACTIVE = "active"
+    DRAINING = "draining"  # takes no more jobs, and lets the running ones finish
+    STOPPED = "stopped"
+    DEAD = "dead"  # silent for too long; it comes back if it was only frozen or cut off
+
+
 TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.SCHEDULED: frozenset({JobStatus.PENDING, JobStatus.CANCELLED}),
     # A worker can claim a job before the dispatcher has marked it queued.
