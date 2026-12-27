@@ -1,1 +1,91 @@
 @import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/inter-tight";
+@import "@fontsource-variable/jetbrains-mono";
+
+/* The tokens of DESIGN.md, named by role so that a dark theme can replace them here. */
+@theme {
+  --color-surface: #ffffff;
+  --color-surface-muted: #f5f5f5;
+  --color-selected: #d2f2e7;
+  --color-brand: #022c22;
+  --color-text: #022c22;
+  --color-muted: #52525b;
+  --color-border: #e5e7eb;
+  --color-primary: #007a55;
+  --color-primary-hover: #00664a;
+  --color-focus: #007a55;
+  --color-accent: #00bc7d;
+
+  /* Each state has text and a background for badges, and a dot for dots and charts. */
+  --color-success: #166534;
+  --color-success-bg: #e8f2ec;
+  --color-success-dot: #15803d;
+  --color-running: #1d4ed8;
+  --color-running-bg: #e9effd;
+  --color-running-dot: #2563eb;
+  --color-warning: #92400e;
+  --color-warning-bg: #fbf1e6;
+  --color-warning-dot: #d97706;
+  --color-failed: #b91c1c;
+  --color-failed-hover: #991b1b;
+  --color-failed-bg: #fce9e9;
+  --color-failed-dot: #dc2626;
+  --color-neutral: #52525b;
+  --color-neutral-bg: #f1f1f2;
+  --color-neutral-dot: #71717a;
+  --color-scheduled: #6d28d9;
+  --color-scheduled-bg: #f2ebfd;
+  --color-scheduled-dot: #7c3aed;
+
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Inter Tight Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, Consolas, monospace;
+
+  --text-hero: 3.5rem;
+  --text-page: 1.875rem;
+  --text-section: 1.375rem;
+  --text-card: 1rem;
+  --text-body: 0.875rem;
+  --text-small: 0.8125rem;
+  --text-label: 0.75rem;
+  --text-code: 0.8125rem;
+
+  --radius-control: 6px;
+  --radius-input: 8px;
+  --radius-dialog: 12px;
+  --radius-card: 16px;
+
+  --shadow-subtle: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+
+@layer base {
+  html {
+    color: var(--color-text);
+    background: var(--color-surface);
+    font-size: 100%;
+  }
+  body {
+    font-size: var(--text-body);
+    line-height: 1.5;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
