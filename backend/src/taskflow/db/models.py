@@ -253,3 +253,27 @@ class AuditRecord(Base):
     action: Mapped[str] = mapped_column(String(100))
     target: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AdminSession(Base):
+    __tablename__ = "admin_sessions"
+
+    # Only a hash, so that reading the database is not enough to use a session.
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    csrf_token: Mapped[str] = mapped_column(String(43))  # useless without the session's cookie
+    # Of the password hash that was set at sign-in. Setting another one ends the session.
+    password_fingerprint: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LoginThrottle(Base):
+    """Sign-in attempts in the current time window, for one address or for all of them."""
+
+    __tablename__ = "login_throttle"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    attempts: Mapped[int]
+    window_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
