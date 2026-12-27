@@ -13,12 +13,14 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, delete, func, insert, select, update
+from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, Queue, Schedule
 from taskflow.domain.cron import InvalidCronError
 from taskflow.domain.states import UNFINISHED, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.engine.fire import fire_batch
+from taskflow.services.applications import disable_application, enable_application
 
 type AddSchedule = Callable[..., UUID]
 
@@ -273,3 +275,48 @@ def test_a_job_names_its_schedule_and_outlives_it(
     after = client.get(f"/api/v1/jobs/{job['id']}", headers=app).json()
     assert (after["schedule"], after["scheduled_for"]) == (None, job["scheduled_for"])
     assert claim(engine, worker_id, UUID(job["id"])) is not None  # it was waiting, and still runs
+
+
+def test_schedules_of_a_disabled_application_wait_and_then_fire_once(
+    engine: Engine, queue_id: UUID, add_schedule: AddSchedule
+) -> None:
+    schedule_id = add_schedule(timedelta(hours=-1), cron="* * * * *")
+    due = next_run_at(engine, schedule_id)
+    with engine.connect() as connection:
+        application_id = connection.execute(
+            select(Queue.application_id).where(Queue.id == queue_id)
+        ).scalar_one()
+    with Session(engine) as session, session.begin():
+        disable_application(session, application_id, actor="test")
+    fire_all(engine)
+    assert jobs_of(engine, schedule_id) == []
+    assert next_run_at(engine, schedule_id) == due
+
+    with Session(engine) as session, session.begin():
+        enable_application(session, application_id, actor="test")
+    fire_all(engine)
+    [job] = jobs_of(engine, schedule_id)
+    assert job.scheduled_for == due
+    following = next_run_at(engine, schedule_id)
+    assert following is not None
+    assert following > job.ready_at
+
+
+def test_a_disabled_application_does_not_hold_up_the_schedules_of_others(
+    engine: Engine, new_queue: Callable[[], UUID], add_schedule: AddSchedule
+) -> None:
+    waiting = add_schedule(timedelta(hours=-1))
+    with engine.connect() as connection:
+        ours, other = (
+            connection.execute(query).one()
+            for query in (
+                select(Schedule.application_id).where(Schedule.id == waiting),
+                select(Queue.id, Queue.application_id).where(Queue.id == new_queue()),
+            )
+        )
+    with Session(engine) as session, session.begin():
+        disable_application(session, ours.application_id, actor="test")
+    firing = add_schedule(queue_id=other.id, application_id=other.application_id)
+    fire_all(engine)
+    assert len(jobs_of(engine, firing)) == 1
+    assert jobs_of(engine, waiting) == []

@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Job, Queue, Schedule
+from taskflow.db.models import Application, Job, Queue, Schedule
 from taskflow.domain.cron import next_run
 from taskflow.domain.states import UNFINISHED, Overlap
 from taskflow.engine.submit import insert_job
@@ -15,12 +15,15 @@ logger = logging.getLogger(__name__)
 def fire_batch(engine: Engine) -> int:
     """Handle every schedule that is due, and return how many there were.
 
+    Those of disabled applications stay due. Once enabled, each fires once.
+
     Each has a transaction of its own, so one that cannot fire does not hold up the others.
     """
     with engine.connect() as connection:
         due = connection.scalars(
             select(Schedule.id)
-            .where(Schedule.next_run_at <= func.now())
+            .join(Application, Application.id == Schedule.application_id)
+            .where(Schedule.next_run_at <= func.now(), Application.disabled_at.is_(None))
             .order_by(Schedule.next_run_at)
         ).all()
     fired, failure = 0, None
