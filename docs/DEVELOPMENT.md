@@ -124,7 +124,7 @@ To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend
 - `taskflow/api/dashboard.py` answers only what no route matches, so the API keeps its own `404`s and `405`s. An unknown address opens the dashboard, which then shows that screen. Unknown addresses under `/api` and `/assets` stay `404`.
 - Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has no such policy, because it loads its scripts from a CDN.
 - All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
-- Every query is repeated every 2 s, but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
+- Every query is repeated every 2 s (the analytics every 30 s), but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
 - The filters and position of a paged list are in its address (`useView` in `Pager.tsx`). The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
 - `change(...)` changes a job, queue or schedule, then refreshes what is on the screen. The queue form sends only the fields that were edited.
 - A running job with a `cancel_requested_at` is shown as "Stopping"; the API has no such state.
@@ -152,6 +152,8 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 | `/applications/{id}/queues` | Read, change, pause and resume its queues. The list also counts the jobs that are `waiting` (`pending` or `queued`) and `running` |
 | `/applications/{id}/jobs` | Read, cancel and retry its jobs |
 | `/applications/{id}/schedules` | Read, pause, resume and delete its schedules |
+| `/overview` | [What is happening now](#activity), and how the last hour went |
+| `/analytics` | [Runs, failures and times](#activity) of the last `hour`, `day` or `week`, by `period` |
 | `/workers` | List the workers seen in the last 24 hours, with their [state, busy slots and running jobs](#worker-status) |
 | `/audit` | List [audit records](#audit-log), optionally of one `application_id` |
 
@@ -160,6 +162,19 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 - A new key is in the answer that creates it and in no later one.
 - Applications, keys, jobs, workers and audit records are paged with `limit` and `cursor`, newest first. Queues and schedules are not, because their number is capped.
 - Every admin answer, also an error, has `Cache-Control: no-store`.
+
+## Activity
+
+`overview(...)` and `analytics(...)` in `taskflow/services/activity.py` work out the numbers on those two screens when they are read. There are no summary tables. They cover every application.
+
+- They count attempts, not jobs. A job that needs three tries counts three times.
+- The failure rate is failed ÷ (failed + completed). Released and cancelled attempts are in neither number, and their times do not count. Without any attempts there is no rate, which is not the same as 0%.
+- Waiting time is `started_at - ready_at`, and running time is `finished_at - started_at`. An attempt whose worker was lost runs until its lease was taken back.
+- The buckets count back from now, so each covers the same length of time and the last one is never half empty. They do not start on the hour or at midnight.
+- Workers and slots are those of workers that are `active` or `draining`.
+- The overview never counts finished jobs, because that reads the whole table. `ix_jobs_unfinished` and `ix_job_attempts_finished_at` keep both queries quick, and a test checks that they are used.
+- With a million finished jobs, the overview took about 15 ms, and the analytics about 25 ms for an hour, 110 ms for a day (33,000 attempts) and 600 ms for a week (230,000), on one development machine.
+- The analytics give up after 5 s with a `503`. The dashboard asks for them every 30 s, not every 2.
 
 ## Logs
 

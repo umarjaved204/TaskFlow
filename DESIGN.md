@@ -97,9 +97,11 @@ Reuse these before writing a new one.
 - **PageHeader** (`PageHeader.tsx`): the page's title, also for the browser tab
 - **StatusBadge** (`StatusBadge.tsx`): a small pill with the state's icon and text. Add new states there
 - **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`, and the actions as `pinned`, so that they stay in sight. Lists are newest first and paged with Newer and Older: `useView`, `PageRows` and `Pager` (`Pager.tsx`)
+- **StatTile** (`StatTile.tsx`): one large number with a label and a line that explains it. Use it inside a `<dl>`
+- **Chart** (`Chart.tsx`): columns over time, stacked for parts of a whole. Its colours are the dot colours of the states, and there is one axis. Pointing at a column shows its numbers in the legend. It always comes with a table of the same numbers, which is what keyboards and screen readers use
 - **CodeBlock** (`CodeBlock.tsx`): any JSON value as plain text, cut if it is long
 - **Select** (`Select.tsx`): a label and a list of choices
-- **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` from `format.ts`, and `formatTimeIn` for another timezone
+- **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` or `seconds` from `format.ts`, and `formatTimeIn` for another timezone
 
 ## Motion
 
