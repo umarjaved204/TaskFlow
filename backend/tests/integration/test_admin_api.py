@@ -330,6 +330,7 @@ def test_workers_and_audit_records_are_described(
         0,
         1,
     )
+    assert worker["jobs"] == []
     admin.patch(f"{url}/queues/q", json={"concurrency_limit": None})
     newest = records(admin, url)[0]
     assert newest["settings"] == {"concurrency_limit": None}

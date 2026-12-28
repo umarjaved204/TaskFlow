@@ -124,7 +124,25 @@ def test_a_lost_job_is_not_counted(
     assert workers(engine)[0].busy == 2
     with engine.begin() as connection:
         connection.execute(update(Job).where(Job.id == first).values(**lost))
-    assert workers(engine)[0].busy == 1
+    worker = workers(engine)[0]
+    assert worker.busy == 1
+    with engine.connect() as connection:
+        application_id = connection.scalar(select(Job.application_id).where(Job.id == second))
+    assert worker.jobs == [{"id": str(second), "application_id": str(application_id), "task": "t"}]
+
+
+@pytest.mark.parametrize(("hours", "listed"), [(23, True), (25, False)])
+def test_a_worker_is_listed_for_a_day(
+    engine: Engine, worker_id: UUID, hours: int, listed: bool
+) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            update(Worker).values(
+                started_at=func.now() - timedelta(days=9),
+                last_seen_at=func.now() - timedelta(hours=hours),
+            )
+        )
+    assert summary(engine) == ([("dead", 0, 1)] if listed else [])
 
 
 def test_an_idle_worker_keeps_reporting(

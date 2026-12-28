@@ -18,6 +18,12 @@ router = APIRouter(
 )
 
 
+class RunningJob(BaseModel):
+    id: UUID
+    application_id: UUID
+    task: str
+
+
 class WorkerOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -26,6 +32,7 @@ class WorkerOut(BaseModel):
     state: WorkerState
     busy: int = Field(description="Slots that are running a job")
     slots: int
+    jobs: list[RunningJob] = Field(description="The jobs in the busy slots, longest running first")
     started_at: datetime
     last_seen_at: datetime
 
@@ -47,7 +54,7 @@ class AuditRecordOut(BaseModel):
 def list_workers(
     request: Request, cursor: UUID | None = None, limit: Limit = 50
 ) -> Page[WorkerOut]:
-    """List workers, newest first, including those that have stopped."""
+    """List the workers seen in the last 24 hours, newest first, also if they have stopped."""
     with Session(request.app.state.engine) as session:
         found = workers.list_workers(session, before=cursor, limit=limit + 1)
     return to_page(WorkerOut, found, limit)
