@@ -35,12 +35,12 @@ End-to-end tests use the stack's real database. They stop, kill and pause its wo
 
 `uv run python load/run.py`, from `backend/`, measures how fast TaskFlow is and prints the results as Markdown. It takes about five minutes. To run only some of the measurements, name them: `submissions`, `throughput`, `waiting` or `limit`.
 
-- It starts a second stack, `taskflow-load`, with its own image, data, passwords and free ports, and removes all of it at the end. The normal stack can keep running, but then shares the CPU. `.env` is not read.
+- It starts a second stack, `taskflow-load`, with its own image, data, passwords and free ports, and removes it at the end. Only the image `taskflow-load` stays, so that the next start is quicker. The normal stack can keep running, but then shares the CPU. `.env` is not read.
 - The API rate limit is off in that stack.
 - Every measurement runs three times. The results show the median, and the lowest and highest.
 - A run fails if work is lost: every accepted submission must be stored, every job must complete at the first try, and a limited queue must reach its limit and never be seen above it. That is checked ten times a second, so a shorter breach could be missed.
 - It also shows how much CPU each service used and what database sessions waited for. Watching this did not slow the API down measurably.
-- Results depend on what else the machine is doing. To compare two versions, close other programs and run them right after each other, more than once.
+- Results depend on what else the machine is doing. To compare two versions, close other programs and run them right after each other, more than once. For small differences, run both stacks at the same time and take turns in short bursts.
 - Only one load test can run at a time. If one was killed, the next one prints the command that removes what it left.
 
 ## Configuration
@@ -95,7 +95,7 @@ Clients send the key as `Authorization: Bearer <key>`.
 - Its other jobs wait. Delayed jobs and retries still come due, but they too only wait.
 - Its schedules create no jobs. One that was firing at that very moment may still create one, which then waits.
 - `enable-app` lets everything carry on. Waiting jobs run in their old order, within about 7 s. A schedule that came due meanwhile fires once, however many runs it missed. Paused queues stay paused.
-- Disabling locks the application and then all of its queues, so it waits for claims that have begun. A claim checks the application with its queue locked, in a query of its own: one merged into the locking query could see the state from before the wait.
+- Disabling locks the application and then all of its queues, so it waits for claims that have begun. A claim checks the application with its queue locked, in the statement after the lock: a check merged into the locking query could see the state from before the wait.
 - Dispatch, workers and the scheduler also pass over disabled applications. That only saves work. The claim is what enforces it.
 
 ## Audit log
@@ -215,7 +215,7 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 
 - They count attempts, not jobs. A job that needs three tries counts three times.
 - The failure rate is failed ÷ (failed + completed). Released and cancelled attempts are in neither number, and their times do not count. Without any attempts there is no rate, which is not the same as 0%.
-- Waiting time is `started_at - ready_at`, and running time is `finished_at - started_at`. An attempt whose worker was lost runs until its lease was taken back.
+- Waiting time is `started_at - ready_at`, and running time is `finished_at - started_at`. An attempt starts once its claim has the queue's lock, so waiting for other claims is waiting time. In attempts from before Stage 6 it counts as running time. An attempt whose worker was lost runs until its lease was taken back.
 - The buckets count back from now, so each covers the same length of time and the last one is never half empty. They do not start on the hour or at midnight.
 - Workers and slots are those of workers that are `active` or `draining`.
 - The overview never counts finished jobs, because that reads the whole table. `ix_jobs_unfinished` and `ix_job_attempts_finished_at` keep both queries quick, and a test checks that they are used.
@@ -333,7 +333,7 @@ A schedule holds a cron expression, a timezone and the job to run. Each time it 
 
 A queue's `concurrency_limit`, from 1 to 1000, is how many of its jobs can run at once, across all workers. `null`, the default, means no limit.
 
-- **The claim enforces it.** With the queue locked, it counts the running jobs. If the queue is full, the job is parked and the worker skips the queue for about a second, as for a [paused](#pausing-a-queue) one.
+- **The claim enforces it.** With the queue locked, it counts the running jobs in its next statement. If the queue is full, the job is parked and the worker skips the queue for about a second, as for a [paused](#pausing-a-queue) one.
 - **Dispatch avoids refusals.** It pushes at most `limit - running - queued` jobs. It takes the same lock, so two dispatchers cannot fill the same room.
 - **When a job ends, its worker dispatches the next one.** If that fails, or the worker was lost, the scheduler's sweep does it within about a second.
 - Lowering the limit stops nothing that is running, and nothing starts until there is room. Raising it dispatches more at once.
@@ -363,10 +363,11 @@ Redis keeps nothing on disk, and a worker can die just after it pops an ID. Eith
 
 ## Claiming
 
-A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue, checks that it is not [paused](#pausing-a-queue) or [full](#concurrency-limits) and that its application is not [disabled](#disabling-an-application), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
+A worker slot (`taskflow/worker/slot.py`) pops an ID from Redis, then claims the job in Postgres with `claim(...)` in `taskflow/engine/claim.py`. An ID only means a job may be ready; the worker owns it only if the claim changes a row. One transaction locks the queue and checks that it is not [paused](#pausing-a-queue). One more statement then checks that the queue is not [full](#concurrency-limits) and its application not [disabled](#disabling-an-application), sets `running`, raises `attempt`, sets a 30 s lease and adds a row to `job_attempts`.
 
 - The same ID can turn up twice. The second claim finds the job already `running` and changes nothing.
 - Claims from one queue run one after another, because each locks the queue's row until it commits. A pause takes its turn among them. The lock is `FOR NO KEY UPDATE`: a plain `FOR UPDATE` would also block submissions.
+- Those turns limit how fast one queue can start jobs, so do as little as possible while the queue is locked.
 - Always lock the queue before the job. The other order could deadlock.
 - A claim waits for the job's row lock. Never add `SKIP LOCKED`: during dispatch the ID may already have been popped while the row is still locked, and skipping it would lose the job's only ID.
 - If Postgres fails during a claim, the ID goes back with its original score and the slot pauses for a second.
