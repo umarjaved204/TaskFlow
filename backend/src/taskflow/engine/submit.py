@@ -1,9 +1,11 @@
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, case, func, literal
+from sqlalchemy import ColumnElement, DateTime, Row, case, func, literal
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from taskflow.db.models import Job, Queue
 from taskflow.domain.states import JobStatus
@@ -23,15 +25,17 @@ def insert_job(
     request_hash: bytes | None = None,
     schedule_id: UUID | None = None,
     scheduled_for: datetime | None = None,
-) -> UUID | None:
-    """Store a job. Every new one comes through here, from a client or from a schedule.
+    returning: Sequence[ColumnElement[Any] | InstrumentedAttribute[Any]] = (Job.id,),
+) -> Row[*tuple[Any, ...]] | None:
+    """Store a job and return these columns. Every new one comes through here, from a client or from
+    a schedule.
 
     Returns None, storing nothing, if the idempotency key or the schedule's run time already has a
     job. If another transaction is creating that job, this waits until it commits or rolls back.
     A run_at that has passed means now.
     """
     due = literal(run_at, DateTime(timezone=True))
-    return session.scalar(
+    return session.execute(
         insert(Job)
         .values(
             application_id=queue.application_id,
@@ -53,5 +57,5 @@ def insert_job(
             scheduled_for=scheduled_for,
         )
         .on_conflict_do_nothing()
-        .returning(Job.id)
-    )
+        .returning(*returning)
+    ).one_or_none()

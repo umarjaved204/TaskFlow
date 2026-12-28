@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, and_, func, select, update
+from sqlalchemy import Row, and_, func, literal, null, select, update
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, JobAttempt, Queue, Schedule
@@ -17,10 +17,8 @@ from taskflow.services.queues import get_queue
 
 type JobRow = Row[*tuple[Any, ...]]
 
-# Everything except the payload and the result, which can be large.
-_SUMMARY = (
+_JOB = (
     Job.id,
-    Queue.name.label("queue"),
     Job.task,
     Job.status,
     Job.priority,
@@ -29,11 +27,12 @@ _SUMMARY = (
     Job.failure_count,
     Job.failure_reason,
     Job.cancel_requested_at,
-    Schedule.name.label("schedule"),
     Job.scheduled_for,
     Job.ready_at,
     Job.created_at,
 )
+# Everything except the payload and the result, which can be large.
+_SUMMARY = (*_JOB, Queue.name.label("queue"), Schedule.name.label("schedule"))
 
 
 def submit_job(
@@ -57,7 +56,7 @@ def submit_job(
     """
     check_size(payload)
     target = get_queue(session, application_id, queue)
-    new_id = insert_job(
+    new = insert_job(
         session,
         target,
         task=task,
@@ -68,9 +67,19 @@ def submit_job(
         run_at=run_at,
         idempotency_key=idempotency_key,
         request_hash=request_hash,
+        # What get_job would find, without asking again.
+        returning=(
+            *_JOB,
+            Job.payload,
+            Job.result,
+            literal(target.name).label("queue"),
+            null().label("schedule"),
+            null().label("error_type"),
+            null().label("error_message"),
+        ),
     )
-    if new_id is not None:
-        return get_job(session, application_id, new_id), True
+    if new is not None:
+        return new, True
 
     original_id, original_hash = session.execute(
         select(Job.id, Job.request_hash).where(
