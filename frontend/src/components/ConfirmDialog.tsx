@@ -8,13 +8,23 @@ type Props = {
   /** What will happen. */
   children: ReactNode
   confirmLabel: string
+  /** Set it if "Cancel" could be taken for the action. */
+  dismissLabel?: string
   danger?: boolean
   onConfirm: () => Promise<unknown>
   onClose: () => void
 }
 
 /** Render it to open it. It calls onClose once it has closed, for whatever reason. */
-export function ConfirmDialog({ title, children, confirmLabel, danger, onConfirm, onClose }: Props) {
+export function ConfirmDialog({
+  title,
+  children,
+  confirmLabel,
+  dismissLabel = 'Cancel',
+  danger,
+  onConfirm,
+  onClose,
+}: Props) {
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const action = useMutation({ mutationFn: onConfirm, onSuccess: () => dialog.current?.close() })
@@ -39,10 +49,10 @@ export function ConfirmDialog({ title, children, confirmLabel, danger, onConfirm
           {describe(action.error)}
         </p>
       )}
-      {/* Cancel comes first, so it has the focus when the dialog opens. */}
+      {/* Dismissing comes first, so it has the focus when the dialog opens. */}
       <div className="mt-6 flex flex-wrap justify-end gap-2">
         <Button variant="secondary" onClick={() => dialog.current?.close()}>
-          Cancel
+          {dismissLabel}
         </Button>
         <Button
           variant={danger ? 'danger' : 'primary'}

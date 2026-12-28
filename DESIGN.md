@@ -28,9 +28,9 @@ Text on a badge uses the text colour. The brighter dot colour is for dots and ch
 |---|---|---|---|---|
 | `success` | `completed`, `active` | `#166534` | `#E8F2EC` | `#15803D` |
 | `running` | `running` | `#1D4ED8` | `#E9EFFD` | `#2563EB` |
-| `warning` | `retrying`, `draining`, `paused` | `#92400E` | `#FBF1E6` | `#D97706` |
+| `warning` | `retrying`, `stopping`, `draining`, `paused` | `#92400E` | `#FBF1E6` | `#D97706` |
 | `failed` | `failed`, `dead` | `#B91C1C` | `#FCE9E9` | `#DC2626` |
-| `neutral` | `pending`, `queued`, `cancelled`, `stopped`, `disabled` | `#52525B` | `#F1F1F2` | `#71717A` |
+| `neutral` | `pending`, `queued`, `cancelled`, `released`, `stopped`, `disabled` | `#52525B` | `#F1F1F2` | `#71717A` |
 | `scheduled` | `scheduled` | `#6D28D9` | `#F2EBFD` | `#7C3AED` |
 
 - A state always has readable text and an icon, never colour alone. States that share a colour have different icons.
@@ -92,11 +92,11 @@ Reuse these before writing a new one.
 - **Loaded** (`states.tsx`): wraps everything that comes from the API. It shows loading, errors, and data that is out of date
 - **EmptyState** (`states.tsx`): says what is missing and what to do next
 - **PageHeader** (`PageHeader.tsx`): the page's title, also for the browser tab
-
-To come:
-
-- **StatusBadge:** a small pill with the state's icon and text
-- **DataTable:** rows of 44 to 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals, and a sticky header if it is long. Lists are newest first and paged with Newer and Older
+- **StatusBadge** (`StatusBadge.tsx`): a small pill with the state's icon and text. Add new states there
+- **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`. Lists are newest first and paged with Newer and Older
+- **CodeBlock** (`CodeBlock.tsx`): any JSON value as plain text, cut if it is long
+- **Select** (`Select.tsx`): a label and a list of choices
+- **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` from `format.ts`
 
 ## Motion
 
