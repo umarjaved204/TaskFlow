@@ -27,7 +27,21 @@ CI runs the same commands.
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
 
+[Load tests](#load-tests) start a stack of their own and are not part of CI, whose machines vary too much.
+
 End-to-end tests use the stack's real database. They stop, kill and pause its workers, stop and restart Redis, restart the scheduler and run a second one. At the end, one worker and one scheduler are left running. Each run leaves behind one application named `e2e-...`. Do not run them against a stack that is doing other work.
+
+## Load tests
+
+`uv run python load/run.py`, from `backend/`, measures how fast TaskFlow is and prints the results as Markdown. It takes about five minutes. To run only some of the measurements, name them: `submissions`, `throughput`, `waiting` or `limit`.
+
+- It starts a second stack, `taskflow-load`, with its own image, data, passwords and free ports, and removes all of it at the end. The normal stack can keep running, but then shares the CPU. `.env` is not read.
+- The API rate limit is off in that stack.
+- Every measurement runs three times. The results show the median, and the lowest and highest.
+- A run fails if work is lost: every accepted submission must be stored, every job must complete at the first try, and a limited queue must reach its limit and never be seen above it. That is checked ten times a second, so a shorter breach could be missed.
+- It also shows how much CPU each service used and what database sessions waited for. Watching this did not slow the API down measurably.
+- Results depend on what else the machine is doing. To compare two versions, close other programs and run them right after each other, more than once.
+- Only one load test can run at a time. If one was killed, the next one prints the command that removes what it left.
 
 ## Configuration
 
