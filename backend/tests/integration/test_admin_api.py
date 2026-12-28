@@ -13,6 +13,7 @@ from taskflow.api.app import create_app
 from taskflow.db.models import Job
 from taskflow.domain.passwords import PasswordHash
 from taskflow.domain.states import JobStatus
+from taskflow.services import activity
 
 PASSWORD = "correct horse battery"  # noqa: S105
 ADMIN = "/api/admin/v1"
@@ -336,6 +337,44 @@ def test_workers_and_audit_records_are_described(
     assert newest["settings"] == {"concurrency_limit": None}
     assert newest["target"] == "queue:q"
     assert newest["application"] == admin.get(url).json()["name"]
+
+
+def test_activity_is_described(admin: TestClient, engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE applications, workers CASCADE"))
+    assert admin.get(f"{ADMIN}/overview").json() == {
+        "unfinished": dict.fromkeys(["scheduled", "pending", "queued", "running", "retrying"], 0),
+        "completed": 0,
+        "failed": 0,
+        "workers": 0,
+        "busy": 0,
+        "slots": 0,
+    }
+    for period, buckets in (("hour", 12), ("day", 24), ("week", 7)):
+        found = admin.get(f"{ADMIN}/analytics", params={"period": period}).json()
+        assert found["total"] == {
+            "completed": 0,
+            "failed": 0,
+            "waiting_median": None,
+            "waiting_p95": None,
+            "running_median": None,
+            "running_p95": None,
+        }
+        assert [bucket["completed"] for bucket in found["buckets"]] == [0] * buckets
+    assert admin.get(f"{ADMIN}/analytics", params={"period": "year"}).status_code == 422
+
+
+def test_analytics_give_up_after_a_while(
+    admin: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert activity.ANALYTICS_TIMEOUT_MS == 5000
+    monkeypatch.setattr(activity, "ANALYTICS_TIMEOUT_MS", 200)
+    with engine.begin() as connection:
+        connection.execute(text("LOCK TABLE job_attempts"))
+        answer = admin.get(f"{ADMIN}/analytics")
+    assert answer.status_code == 503
+    assert answer.json()["error"]["message"] == "The analytics took too long to work out."
+    assert admin.get(f"{ADMIN}/analytics").status_code == 200
 
 
 def test_admin_answers_are_never_cached(admin: TestClient, app: App) -> None:
