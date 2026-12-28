@@ -111,9 +111,38 @@ To turn it on:
 - `require_admin(...)` in `taskflow/api/admin/auth.py` protects every other admin route. It is attached in `create_app()`, to the router and not to each route. Requests that change something also need an allowed `Origin` and the session's `X-CSRF-Token`.
 - API keys do not work on admin routes, and the cookie does not work on `/api/v1`.
 - An address gets 5 attempts in 15 minutes, and all addresses together get 100. Then sign-in answers `429`. Attempts are counted in Postgres before the password is checked. If they cannot be counted, nobody can sign in. A success clears the count of its address.
-- Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working.
+- Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working. The setup [behind HTTPS](#behind-https) closes this gap.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
-- Behind a proxy, set `TASKFLOW_TRUSTED_PROXIES` to its address. Never use `*` if clients can also reach the API directly: they could then invent addresses.
+
+### Behind HTTPS
+
+Except for an address on the same machine, browsers refuse the session cookie over plain HTTP. Compose therefore publishes the API only on `127.0.0.1`. To open it to others, leave that as it is and run a proxy with a certificate on the same machine. TaskFlow has had no security review yet, so keep it off the public internet until Stage 6.
+
+1. Find the address that the proxy's requests come from. Through Docker's published port, that is the gateway of the Compose network:
+
+   ```sh
+   docker network inspect taskflow_default --format '{{(index .IPAM.Config 0).Gateway}}'
+   ```
+
+2. Put it in `.env`, with the address that browsers will open:
+
+   ```sh
+   TASKFLOW_DASHBOARD_ORIGINS=https://taskflow.example.com
+   TASKFLOW_TRUSTED_PROXIES=172.18.0.1
+   ```
+
+3. Run `docker compose up --detach --wait`.
+4. Start the proxy. [Caddy](https://caddyserver.com) gets a public certificate by itself if the name points to this machine and the internet can reach it. On a private network, add `--internal-certs`, and make each device trust Caddy's own root certificate:
+
+   ```sh
+   caddy reverse-proxy --from taskflow.example.com --to 127.0.0.1:8000
+   ```
+
+- An origin is the scheme, the name and any port other than 443, without a slash at the end. If it is not in the list, signing in answers `403`. The list replaces the default, so add `http://127.0.0.1:8000` to keep that address working too.
+- `TASKFLOW_TRUSTED_PROXIES` makes the sign-in limit count each visitor and not the proxy. Without it, visitors still share one limit.
+- The proxy must overwrite the `X-Forwarded-For` header that a client sends, as Caddy does, or add to its end. Programs on this machine can reach port 8000 directly and invent an address. Never use `*`, which believes the first address in the header, and that one is the client's.
+- The gateway can change if the network is created again, for example after `docker compose down`. Check it if the limit seems to be shared again.
+- The proxy opens all of the API, not only the dashboard: `/api/v1`, `/docs` and `/readyz` too.
 
 ## Dashboard
 
@@ -137,6 +166,8 @@ The browser tests need the stack's password, and Chromium from `npx playwright i
 ```sh
 TASKFLOW_ADMIN_PASSWORD=the-password npm run test:browser
 ```
+
+`e2e/every-screen.spec.ts` follows the data of one application through all ten screens. The other files test the screens in detail. A new screen needs a place in both.
 
 `TASKFLOW_URL` changes the address they use. Each run leaves behind a few applications named `browser-...`, and tries one wrong password. One test also starts a worker of its own with `docker compose run`, and kills it. For a stack with another name, set Compose's own variables, such as `COMPOSE_PROJECT_NAME`.
 

@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 4 of 6 (scheduling and queues) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. It has not been load tested and has had no security review yet; both come in Stage 6.
+**Status: Stage 5 of 6 (the dashboard) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. One admin can see and run all of it from a browser. It has not been load tested and has had no security review yet; both come in Stage 6.
 
 | Part | Technology |
 |---|---|
@@ -89,6 +89,25 @@ To run more workers: `docker compose up --detach --scale worker=3`. To write you
   ```
 
 - **A TaskFlow process stops by itself.** Compose starts it again.
+
+## Dashboard
+
+Open <http://127.0.0.1:8000> and sign in with [the password you set](docs/DEVELOPMENT.md#admin-sign-in). There is one admin, who sees every application, including its payloads and results. The screens refresh every 2 seconds, and Analytics every 30.
+
+| Screen | What it is for |
+|---|---|
+| Overview | What is happening now, how the last hour went, and whether Postgres and Redis are up |
+| Analytics | Runs, failure rate, and waiting and running times over an hour, a day or a week |
+| Workers | Which workers are alive, and the jobs each one is running |
+| Applications | Create an application, manage its API keys, or [disable it](docs/DEVELOPMENT.md#disabling-an-application) |
+| Audit log | Who changed what, and when |
+| Jobs | One application's jobs, by queue and state |
+| Job | Its payload, its result or error, and every attempt. Cancel or retry it here |
+| Failed jobs | Jobs that will not be tried again by themselves, with a button to retry them |
+| Queues | Pause, resume or change a queue, and see how much is waiting |
+| Schedules | See the next run. Pause, resume or delete a schedule |
+
+Compose publishes TaskFlow only on this machine. To open it to others, put it [behind HTTPS](docs/DEVELOPMENT.md#behind-https).
 
 ## API
 
