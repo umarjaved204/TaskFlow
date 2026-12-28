@@ -1,10 +1,12 @@
 from collections.abc import Mapping, Sequence
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, Row, ScalarSelect, func, select, update
 from sqlalchemy.orm import Session
 
-from taskflow.db.models import Queue
+from taskflow.db.models import Job, Queue
+from taskflow.domain.states import JobStatus
 from taskflow.services import audit
 from taskflow.services.applications import lock_application
 from taskflow.services.errors import ConflictError, NotFoundError, QueueLimitError
@@ -64,6 +66,31 @@ def get_queue(session: Session, application_id: UUID, name: str) -> Queue:
 def list_queues(session: Session, application_id: UUID) -> Sequence[Queue]:
     return session.scalars(
         select(Queue).where(Queue.application_id == application_id).order_by(Queue.name)
+    ).all()
+
+
+def _count(status: JobStatus) -> ScalarSelect[int]:
+    # One status at a time, because each has a partial index. Together they would use none.
+    return (
+        select(func.count())
+        .where(Job.queue_id == Queue.id, Job.status == status)
+        .correlate(Queue)
+        .scalar_subquery()
+    )
+
+
+def list_queues_with_counts(
+    session: Session, application_id: UUID
+) -> Sequence[Row[*tuple[Any, ...]]]:
+    """Waiting jobs could start now. Those that are scheduled or retrying are not counted."""
+    return session.execute(
+        select(
+            *Queue.__table__.columns,
+            (_count(JobStatus.PENDING) + _count(JobStatus.QUEUED)).label("waiting"),
+            _count(JobStatus.RUNNING).label("running"),
+        )
+        .where(Queue.application_id == application_id)
+        .order_by(Queue.name)
     ).all()
 
 

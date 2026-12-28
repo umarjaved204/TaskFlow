@@ -1,13 +1,16 @@
 """One application's queues, jobs and schedules.
 
 Each route runs its /api/v1 counterpart, with the application from the address and the admin as the
-actor. So both doors have the same rules and give the same answers.
+actor. So both doors have the same rules and give the same answers. Only the list of queues says
+more here: it also counts their jobs.
 """
 
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from taskflow.api.admin.applications import ACTOR, ChosenApplication
 from taskflow.api.admin.paging import Limit
@@ -15,6 +18,7 @@ from taskflow.api.errors import ErrorBody
 from taskflow.api.v1 import jobs, queues, schedules
 from taskflow.api.v1.queues import NAME_PATTERN
 from taskflow.domain.states import JobStatus
+from taskflow.services.queues import list_queues_with_counts
 
 router = APIRouter(
     prefix="/applications/{application_id}",
@@ -25,9 +29,20 @@ router = APIRouter(
 Name = Annotated[str, Path(pattern=NAME_PATTERN)]
 
 
+class CountedQueueOut(queues.QueueOut):
+    waiting: int = Field(description="Jobs that could start now: pending or queued")
+    running: int
+
+
+class CountedQueueList(BaseModel):
+    items: list[CountedQueueOut]
+
+
 @router.get("/queues")
-def list_queues(request: Request, application: ChosenApplication) -> queues.QueueList:
-    return queues.list_queues(request, application.id)
+def list_queues(request: Request, application: ChosenApplication) -> CountedQueueList:
+    with Session(request.app.state.engine) as session:
+        found = list_queues_with_counts(session, application.id)
+    return CountedQueueList(items=[CountedQueueOut.model_validate(row) for row in found])
 
 
 @router.get("/queues/{name}")

@@ -12,6 +12,7 @@ from sqlalchemy import Engine, text, update
 from taskflow.api.app import create_app
 from taskflow.db.models import Job
 from taskflow.domain.passwords import PasswordHash
+from taskflow.domain.states import JobStatus
 
 PASSWORD = "correct horse battery"  # noqa: S105
 ADMIN = "/api/admin/v1"
@@ -122,7 +123,28 @@ def test_the_admin_reads_what_the_application_reads(admin: TestClient, app: App)
         for body in bodies:
             for item in body.get("items", [body]):
                 item.pop("status", None)  # the dispatcher may be moving the job
+        if path == "queues":
+            for item in bodies[0]["items"]:
+                del item["waiting"], item["running"]  # only the admin sees these
         assert bodies[0] == bodies[1], path
+
+
+def test_queues_count_the_jobs_that_wait_and_run(
+    admin: TestClient, app: App, new_filled_app: Callable[[], App], engine: Engine
+) -> None:
+    url, headers = app
+    new_filled_app()  # its queue has the same name, and a job
+    admin.post("/api/v1/queues", json={"name": "empty"}, headers=headers)
+    for status in JobStatus:
+        body = {"queue": "q", "task": "t"}
+        job = admin.post("/api/v1/jobs", json=body, headers=headers).json()["id"]
+        with engine.begin() as connection:
+            connection.execute(update(Job).where(Job.id == job).values(status=status))
+    found = admin.get(f"{url}/queues").json()["items"]
+    assert [(queue["name"], queue["waiting"], queue["running"]) for queue in found] == [
+        ("empty", 0, 0),
+        ("q", 3, 1),  # one more was pending from the start
+    ]
 
 
 def test_each_action_works_and_is_recorded_once_as_the_admin(
