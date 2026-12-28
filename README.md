@@ -18,7 +18,7 @@ You need Docker with Compose.
 1. Copy `.env.example` to `.env` and set both passwords, using only letters and digits.
 2. Start it: `docker compose up --build --detach --wait`
 3. Check it: open <http://127.0.0.1:8000/readyz>. API docs are at <http://127.0.0.1:8000/docs>.
-4. To use the dashboard at <http://127.0.0.1:8000>, [set its password](docs/DEVELOPMENT.md#admin-sign-in). The screens for jobs, queues and schedules work; most others are not built yet.
+4. To use the dashboard at <http://127.0.0.1:8000>, [set its password](docs/DEVELOPMENT.md#admin-sign-in). All screens work except Analytics and most of the Overview, which come next.
 
 ## Run a job
 

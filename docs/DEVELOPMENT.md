@@ -125,11 +125,12 @@ To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend
 - Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has no such policy, because it loads its scripts from a CDN.
 - All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
 - Every query is repeated every 2 s, but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
-- The filters and position of a job list are in its address. The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
+- The filters and position of a paged list are in its address (`useView` in `Pager.tsx`). The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
 - `change(...)` changes a job, queue or schedule, then refreshes what is on the screen. The queue form sends only the fields that were edited.
 - A running job with a `cancel_requested_at` is shown as "Stopping"; the API has no such state.
 - Known gap: JavaScript rounds whole numbers above 2^53, so the job page shows such numbers in payloads and results slightly wrong. The API returns them exactly.
 - The browser remembers the last application in `localStorage`. Nothing else is stored there.
+- A new API key is kept only in the state of the page that created it, so it is gone once that page is left. Never put it in a query, or return it from a mutation: both are kept in memory for longer.
 
 The browser tests need the stack's password, and Chromium from `npx playwright install chromium`:
 
@@ -137,7 +138,7 @@ The browser tests need the stack's password, and Chromium from `npx playwright i
 TASKFLOW_ADMIN_PASSWORD=the-password npm run test:browser
 ```
 
-`TASKFLOW_URL` changes the address they use. Each run leaves behind a few applications named `browser-...`, and tries one wrong password.
+`TASKFLOW_URL` changes the address they use. Each run leaves behind a few applications named `browser-...`, and tries one wrong password. One test also starts a worker of its own with `docker compose run`, and kills it. For a stack with another name, set Compose's own variables, such as `COMPOSE_PROJECT_NAME`.
 
 ## Admin API
 
@@ -151,7 +152,7 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 | `/applications/{id}/queues` | Read, change, pause and resume its queues. The list also counts the jobs that are `waiting` (`pending` or `queued`) and `running` |
 | `/applications/{id}/jobs` | Read, cancel and retry its jobs |
 | `/applications/{id}/schedules` | Read, pause, resume and delete its schedules |
-| `/workers` | List workers with their [state and busy slots](#worker-status) |
+| `/workers` | List the workers seen in the last 24 hours, with their [state, busy slots and running jobs](#worker-status) |
 | `/audit` | List [audit records](#audit-log), optionally of one `application_id` |
 
 - Queue, job and schedule routes run their `/api/v1` counterparts (`taskflow/api/admin/resources.py`), so both have the same rules and give the same answers, apart from the counts of the queue list. The admin cannot create queues, jobs or schedules.
@@ -399,7 +400,8 @@ Each worker's row in `workers` holds its number of slots, a sign of life (`last_
 
 - The thread that renews leases also reports every 10 s, with or without jobs. It reports after renewing, and a report that fails is only logged, so leases are still renewed.
 - `dead` means silent, not certainly gone. A worker that was frozen or cut off is `active` again after its next report.
-- Busy slots are the worker's running jobs whose latest attempt is its own and whose lease has not expired. A job it has lost is not counted.
+- Busy slots are the worker's running jobs whose latest attempt is its own and whose lease has not expired. A job it has lost is not counted. The admin API lists these jobs too.
+- `list_workers(...)` leaves out workers that were last seen more than 24 hours ago. Their rows stay in the table.
 - If Postgres is unreachable at the very end of a shutdown, the worker shows as `dead` instead of `stopped`.
 - Workers from before migration `0025` show as `dead` with 0 slots, even if they stopped normally.
 
