@@ -30,7 +30,7 @@ Text on a badge uses the text colour. The brighter dot colour is for dots and ch
 | `running` | `running` | `#1D4ED8` | `#E9EFFD` | `#2563EB` |
 | `warning` | `retrying`, `stopping`, `draining`, `paused` | `#92400E` | `#FBF1E6` | `#D97706` |
 | `failed` | `failed`, `dead` | `#B91C1C` | `#FCE9E9` | `#DC2626` |
-| `neutral` | `pending`, `queued`, `cancelled`, `released`, `stopped`, `disabled` | `#52525B` | `#F1F1F2` | `#71717A` |
+| `neutral` | `pending`, `queued`, `cancelled`, `released`, `stopped`, `disabled`, `expired`, `revoked` | `#52525B` | `#F1F1F2` | `#71717A` |
 | `scheduled` | `scheduled` | `#6D28D9` | `#F2EBFD` | `#7C3AED` |
 
 - A state always has readable text and an icon, never colour alone. States that share a colour have different icons.
@@ -89,13 +89,14 @@ Reuse these before writing a new one.
 - **Button** (`Button.tsx`): `primary`, `secondary`, `ghost` and `danger`. 40px high, or 44px square with only an icon
 - **Field** (`Field.tsx`): a label, an input, an optional hint and its error
 - **ConfirmDialog** (`ConfirmDialog.tsx`): says what will happen, and focuses Cancel first. Use `danger` if the action stops or deletes something
-- **Dialog** (`Dialog.tsx`): the frame of ConfirmDialog, also for a short form
+- **FormDialog** (`FormDialog.tsx`): a short form. It puts the API's validation messages beside their fields
+- **Dialog** (`Dialog.tsx`): the frame of ConfirmDialog and FormDialog
 - **IconAction** (`IconAction.tsx`): an action in a table row. Its label names the action and the row
 - **Loaded** (`states.tsx`): wraps everything that comes from the API. It shows loading, errors, and data that is out of date
 - **EmptyState** (`states.tsx`): says what is missing and what to do next
 - **PageHeader** (`PageHeader.tsx`): the page's title, also for the browser tab
 - **StatusBadge** (`StatusBadge.tsx`): a small pill with the state's icon and text. Add new states there
-- **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`, and the actions as `pinned`, so that they stay in sight. Lists are newest first and paged with Newer and Older
+- **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`, and the actions as `pinned`, so that they stay in sight. Lists are newest first and paged with Newer and Older: `useView`, `PageRows` and `Pager` (`Pager.tsx`)
 - **CodeBlock** (`CodeBlock.tsx`): any JSON value as plain text, cut if it is long
 - **Select** (`Select.tsx`): a label and a list of choices
 - **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` from `format.ts`, and `formatTimeIn` for another timezone

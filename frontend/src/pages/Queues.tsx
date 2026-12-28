@@ -1,13 +1,12 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Layers, Pause, Pencil, Play } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useParams } from 'react-router'
-import { ApiError, change, describe, queuesQuery, type Queue, type QueueSettings } from '../api'
-import { Button } from '../components/Button'
+import { change, queuesQuery, type Queue, type QueueSettings } from '../api'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { DataTable, type Column } from '../components/DataTable'
-import { Dialog } from '../components/Dialog'
 import { Field } from '../components/Field'
+import { FormDialog, readNumber } from '../components/FormDialog'
 import { IconAction } from '../components/IconAction'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, Loaded } from '../components/states'
@@ -158,73 +157,41 @@ const SETTINGS: { name: keyof QueueSettings; label: string; hint?: string }[] = 
   { name: 'retry_max_delay_seconds', label: 'No wait is longer than, in seconds' },
 ]
 
-/** What is not a number is sent as it is, so that the API says what is wrong with it. */
-function read(text: string): number | string | null {
-  const value = text.trim()
-  if (!value) return null
-  return Number.isFinite(Number(value)) ? Number(value) : value
-}
-
 type EditProps = { applicationId: string; queue: Queue; onClose: () => void }
 
 function EditQueue({ applicationId, queue, onClose }: EditProps) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const save = useMutation({
-    mutationFn: async (data: FormData) => {
-      // Against what the form opened with. So a change that someone else made meanwhile stays,
-      // unless the same field was edited here.
-      const changed = SETTINGS.map(({ name }) => [name, read(String(data.get(name)))] as const).filter(
-        ([name, value]) => value !== queue[name],
-      )
-      if (!changed.length) return
-      const body = Object.fromEntries(changed)
-      await change(applicationId, 'queues', queue.name, { method: 'PATCH', body })
-    },
-    onSuccess: () => dialog.current?.close(),
-  })
-  const details = save.error instanceof ApiError ? save.error.details : []
-  const errorOf = (name: string) =>
-    details.find(({ field }) => field.split('.')[1] === name)?.message
-  const explained = SETTINGS.some(({ name }) => errorOf(name))
+  async function save(data: FormData) {
+    // Against what the form opened with. So a change that someone else made meanwhile stays,
+    // unless the same field was edited here.
+    const changed = SETTINGS.map(({ name }) => [name, readNumber(data, name)] as const).filter(
+      ([name, value]) => value !== queue[name],
+    )
+    if (!changed.length) return
+    const body = Object.fromEntries(changed)
+    await change(applicationId, 'queues', queue.name, { method: 'PATCH', body })
+  }
 
   return (
-    <Dialog title={`Edit ${queue.name}`} dialog={dialog} onClose={onClose}>
-      <form
-        className="mt-4 space-y-4"
-        onSubmit={(event) => {
-          event.preventDefault()
-          save.mutate(new FormData(event.currentTarget))
-        }}
-      >
-        {SETTINGS.map(({ name, label, hint }) => (
-          <Field
-            key={name}
-            name={name}
-            label={label}
-            hint={hint}
-            inputMode="decimal"
-            autoComplete="off"
-            defaultValue={queue[name] ?? ''}
-            error={errorOf(name)}
-          />
-        ))}
-        <p className="text-small text-muted">
-          Jobs that were already submitted keep their timeout and retries.
-        </p>
-        {save.isError && !explained && (
-          <p role="alert" className="text-failed">
-            {describe(save.error)}
+    <FormDialog title={`Edit ${queue.name}`} submitLabel="Save" onSubmit={save} onClose={onClose}>
+      {(errorOf) => (
+        <>
+          {SETTINGS.map(({ name, label, hint }) => (
+            <Field
+              key={name}
+              name={name}
+              label={label}
+              hint={hint}
+              inputMode="decimal"
+              autoComplete="off"
+              defaultValue={queue[name] ?? ''}
+              error={errorOf(name)}
+            />
+          ))}
+          <p className="text-small text-muted">
+            Jobs that were already submitted keep their timeout and retries.
           </p>
-        )}
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => dialog.current?.close()}>
-            Cancel
-          </Button>
-          <Button type="submit" disabled={save.isPending}>
-            Save
-          </Button>
-        </div>
-      </form>
-    </Dialog>
+        </>
+      )}
+    </FormDialog>
   )
 }

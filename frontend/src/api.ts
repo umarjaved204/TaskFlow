@@ -76,7 +76,34 @@ export type Attempt = {
   error_type: string | null
   error_message: string | null
 }
-type Page<T> = { items: T[]; next_cursor: string | null }
+export type ApiKey = {
+  name: string
+  prefix: string
+  created_at: string
+  expires_at: string | null
+  revoked_at: string | null
+}
+export type Worker = {
+  id: string
+  host: string
+  state: 'active' | 'draining' | 'stopped' | 'dead'
+  busy: number
+  slots: number
+  /** What the busy slots run, longest running first. */
+  jobs: { id: string; application_id: string; task: string }[]
+  started_at: string
+  last_seen_at: string
+}
+export type AuditRecord = {
+  id: string
+  actor: string
+  action: string
+  target: string
+  application: string | null
+  settings: Record<string, unknown> | null
+  created_at: string
+}
+export type Page<T> = { items: T[]; next_cursor: string | null }
 
 const POLL_MS = 2000
 const TIMEOUT_MS = 10_000 // so that an API that hangs shows as unreachable
@@ -193,13 +220,11 @@ export const schedulesQuery = (applicationId: string) =>
 export type JobFilter = { queue: string; status: string; cursor: string }
 
 export const jobsQuery = (applicationId: string, filter: JobFilter) =>
-  queryOptions({
-    queryKey: ['jobs', applicationId, 'list', filter],
-    queryFn: ({ signal }) => {
-      const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value))
-      return request<Page<JobSummary>>(`/applications/${applicationId}/jobs?${query}`, { signal })
-    },
-  })
+  pageQuery<JobSummary>(
+    ['jobs', applicationId, 'list'],
+    `/applications/${applicationId}/jobs`,
+    filter,
+  )
 
 /** A job with its attempts, newest first. Null if there is no such job. */
 export const jobQuery = (applicationId: string, jobId: string) =>
@@ -226,13 +251,33 @@ export const jobQuery = (applicationId: string, jobId: string) =>
 /** Changes something of an application, and refreshes what is on the screen before it returns. */
 export async function change(
   applicationId: string,
-  kind: 'jobs' | 'queues' | 'schedules',
+  kind: 'jobs' | 'queues' | 'schedules' | 'keys',
   path: string,
   options: Options = { method: 'POST' },
 ) {
   await request(`/applications/${applicationId}/${kind}/${path}`, options)
   await queryClient.invalidateQueries({ queryKey: [kind, applicationId] })
 }
+
+/** A query for one page of a list. Empty parameters are left out. */
+function pageQuery<T>(queryKey: string[], path: string, parameters: Record<string, string>) {
+  return queryOptions({
+    queryKey: [...queryKey, parameters],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams(Object.entries(parameters).filter(([, value]) => value))
+      return request<Page<T>>(`${path}?${query}`, { signal })
+    },
+  })
+}
+
+export const keysQuery = (applicationId: string, cursor: string) =>
+  pageQuery<ApiKey>(['keys', applicationId], `/applications/${applicationId}/keys`, { cursor })
+
+export const workersQuery = (cursor: string) =>
+  pageQuery<Worker>(['workers'], '/workers', { cursor })
+
+export const auditQuery = (application_id: string, cursor: string) =>
+  pageQuery<AuditRecord>(['audit'], '/audit', { application_id, cursor })
 
 export const readinessQuery = queryOptions({
   queryKey: ['readiness'],

@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, CircleCheck, ListChecks } from 'lucide-react'
+import { CircleCheck, ListChecks } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   change,
   jobsQuery,
@@ -14,6 +14,7 @@ import { Button } from '../components/Button'
 import { DataTable, type Column } from '../components/DataTable'
 import { Field } from '../components/Field'
 import { PageHeader } from '../components/PageHeader'
+import { Pager, PageRows, useView } from '../components/Pager'
 import { Select } from '../components/Select'
 import { EmptyState, Loaded } from '../components/states'
 import { StatusBadge } from '../components/StatusBadge'
@@ -141,19 +142,15 @@ type JobListProps = {
   children: ReactNode
 }
 
-/** The filters and the position are in the address, so a view can be reloaded and bookmarked. */
 function JobList({ label, columns, status, choosesStatus, children }: JobListProps) {
   const { applicationId = '' } = useParams()
-  const [params, setParams] = useSearchParams()
-  const { state } = useLocation()
+  const view = useView()
+  const { params, cursor, show } = view
   const filter: JobFilter = {
     queue: params.get('queue') ?? '',
     status,
-    cursor: params.get('cursor') ?? '',
+    cursor,
   }
-  const { cursor } = filter
-  // The API only pages towards older jobs. The browser's history entry remembers the way back.
-  const newer: string[] = state?.newer ?? []
   // The old rows stay until the new ones arrive, so the focus stays on the pager.
   const jobs = useQuery({
     ...jobsQuery(applicationId, filter),
@@ -163,16 +160,6 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
   const names = new Set(queues.data?.items.map(({ name }) => name))
   if (filter.queue) names.add(filter.queue)
 
-  function show(values: Record<string, string>, trail: string[] = []) {
-    const next = new URLSearchParams(params)
-    for (const [name, value] of Object.entries(values)) {
-      if (value) next.set(name, value)
-      else next.delete(name)
-    }
-    setParams(next, { state: { newer: trail } })
-  }
-
-  const older = jobs.data?.next_cursor
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start gap-4">
@@ -206,12 +193,9 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
         {({ items }) => {
           if (items.length) {
             return (
-              <div
-                aria-busy={jobs.isPlaceholderData}
-                className={jobs.isPlaceholderData ? 'opacity-50' : ''}
-              >
+              <PageRows query={jobs}>
                 <DataTable label={label} columns={columns} rows={items} rowKey={({ id }) => id} />
-              </div>
+              </PageRows>
             )
           }
           if (!cursor && !filter.queue && (!choosesStatus || !status)) return children
@@ -222,31 +206,7 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
           )
         }}
       </Loaded>
-      {(cursor || older) && (
-        <nav aria-label="Pages" className="mt-6 flex justify-end gap-2">
-          <Button
-            variant="secondary"
-            disabled={!cursor}
-            onClick={() => show({ cursor: newer.at(-1) ?? '' }, newer.slice(0, -1))}
-          >
-            <ChevronLeft aria-hidden className="size-4" />
-            {/* A bookmarked page does not know the one before it. */}
-            {cursor && !newer.length ? 'Newest' : 'Newer'}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={!older}
-            // Not disabled while it loads, because that would take the focus away.
-            aria-disabled={jobs.isPlaceholderData}
-            onClick={() => {
-              if (older && !jobs.isPlaceholderData) show({ cursor: older }, [...newer, cursor])
-            }}
-          >
-            Older
-            <ChevronRight aria-hidden className="size-4" />
-          </Button>
-        </nav>
-      )}
+      <Pager view={view} query={jobs} />
     </>
   )
 }

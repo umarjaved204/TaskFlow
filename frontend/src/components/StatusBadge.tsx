@@ -3,14 +3,20 @@ import {
   CalendarClock,
   CircleCheck,
   CircleDot,
+  CircleSlash,
   CircleX,
   Clock,
   Hourglass,
+  KeyRound,
   Layers,
   Pause,
   Play,
+  LogOut,
   RotateCw,
+  Square,
+  TimerOff,
   Undo2,
+  Unplug,
 } from 'lucide-react'
 
 const SUCCESS = 'bg-success-bg text-success'
@@ -32,6 +38,12 @@ const STATES = {
   cancelled: ['Cancelled', Ban, NEUTRAL],
   active: ['Active', CircleDot, SUCCESS],
   paused: ['Paused', Pause, WARNING],
+  draining: ['Draining', LogOut, WARNING],
+  stopped: ['Stopped', Square, NEUTRAL],
+  dead: ['Dead', Unplug, FAILED],
+  disabled: ['Disabled', CircleSlash, NEUTRAL],
+  expired: ['Expired', TimerOff, NEUTRAL],
+  revoked: ['Revoked', KeyRound, NEUTRAL],
   released: ['Released', Undo2, NEUTRAL],
 } as const
 
