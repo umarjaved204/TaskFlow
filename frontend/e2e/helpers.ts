@@ -28,12 +28,17 @@ export async function createApplication(page: Page): Promise<{ id: string; name:
   return post(page, '/applications', { name: `browser-${randomUUID()}` })
 }
 
-/** Creates an application with a queue. Its submit function returns the ID of the new job. */
+/**
+ * Creates an application with a queue. Its submit function returns the ID of the new job, and read
+ * asks the API that clients use, with a key.
+ */
 export async function createClient(page: Page) {
-  const { id } = await createApplication(page)
+  const { id, name } = await createApplication(page)
   const { key } = await post(page, `/applications/${id}/keys`, { name: 'browser' })
+  const headers = { Authorization: `Bearer ${key}` }
+  const read = async (path: string) =>
+    (await page.request.get(`/api/v1${path}`, { headers })).json()
   async function send(path: string, data: object) {
-    const headers = { Authorization: `Bearer ${key}` }
     const response = await page.request.post(`/api/v1${path}`, { data, headers })
     expect(response.ok(), await response.text()).toBe(true)
     return response.json()
@@ -43,5 +48,5 @@ export async function createClient(page: Page) {
     (await send('/jobs', { queue: 'emails', task, ...values })).id
   const schedule = (values: object) =>
     send('/schedules', { queue: 'emails', task: 'hello', ...values })
-  return { id, submit, schedule }
+  return { id, name, submit, schedule, read }
 }
