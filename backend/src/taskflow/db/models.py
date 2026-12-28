@@ -121,6 +121,14 @@ class Job(Base):
         ),
         # For listing failed jobs, which are few among many completed ones.
         Index("ix_jobs_failed", "application_id", "id", postgresql_where=text("status = 'failed'")),
+        # For counting unfinished jobs by state, which are few among many finished ones.
+        Index(
+            "ix_jobs_unfinished",
+            "status",
+            postgresql_where=text(
+                "status IN ('scheduled', 'pending', 'queued', 'running', 'retrying')"
+            ),
+        ),
         # Makes sure that a key creates one job per application, however many requests race.
         Index(
             "ix_jobs_idempotency_key",
@@ -243,7 +251,8 @@ class JobAttempt(Base):
     worker_id: Mapped[UUID] = mapped_column(ForeignKey("workers.id"))
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # the job's, when claimed
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Indexed for the statistics, which cover a period of time.
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     outcome: Mapped[AttemptOutcome | None] = mapped_column(_one_of(AttemptOutcome, "outcome"))
     retry_delay_seconds: Mapped[float | None]  # empty if no retry followed
     # Both empty if the attempt succeeded.
