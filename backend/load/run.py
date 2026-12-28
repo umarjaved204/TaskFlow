@@ -227,7 +227,7 @@ def waiting(stack: Stack) -> None:
     table(
         "Waiting time",
         f"Jobs sent at a steady rate for {seconds} s to one queue with 4 workers. The time is "
-        "from submission until a worker begins to claim the job.",
+        "from submission until a worker has claimed the job.",
         ["Jobs per second", "Median wait", "95th percentile", "CPU", "Waiting"],
         rows,
     )

@@ -4,7 +4,18 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, func, insert, select, tuple_, update
+from sqlalchemy import (
+    Connection,
+    Engine,
+    Row,
+    exists,
+    func,
+    insert,
+    literal,
+    select,
+    tuple_,
+    update,
+)
 
 from taskflow.db.models import Application, Job, JobAttempt, Queue
 from taskflow.domain.states import JobStatus
@@ -51,49 +62,69 @@ def claim(engine: Engine, worker_id: UUID, job_id: UUID) -> Claim | None:
         ).one_or_none()
         if queue is None:
             return None
-        limit = queue.concurrency_limit
-        if (
-            queue.paused_at is None
-            and not _is_disabled(connection, queue.application_id)
-            and (limit is None or _running(connection, queue.id) < limit)
-        ):
-            return _start(connection, worker_id, job_id, limited=limit is not None)
-        connection.execute(park(job_id))
+        if queue.paused_at is None:
+            started = _start(connection, worker_id, job_id, queue)
+            if started is not None:
+                return started
+        parked = connection.execute(park(job_id).returning(Job.id)).one_or_none()
+        if queue.paused_at is None and parked is None:
+            return None  # nothing was refused: the job was not waiting
     raise ClaimRefusedError  # after the block, or it would undo the parking
 
 
-def _is_disabled(connection: Connection, application_id: UUID) -> bool:
-    """Call it with the queue locked, as disabling locks the queues too.
+def _start(
+    connection: Connection, worker_id: UUID, job_id: UUID, queue: Row[*tuple[Any, ...]]
+) -> Claim | None:
+    """Start the job if it is waiting, its application is enabled and its queue has room.
 
-    Like _running, it must not be merged into the query that takes the lock.
+    Call it with the queue locked: no other job of the queue can then start, and disabling the
+    application locks the queue too. Do not merge the two conditions into the query that takes the
+    lock, which could see the state from before it waited. One statement does all the rest, because
+    every other claim from this queue waits meanwhile.
     """
-    query = select(Application.disabled_at.is_not(None)).where(Application.id == application_id)
-    return connection.execute(query).scalar_one()
-
-
-def _running(connection: Connection, queue_id: UUID) -> int:
-    """Count the queue's running jobs. Call it with the queue locked, so that none can start.
-
-    Do not merge it into the query that takes the lock: that one could count from before it waited.
-    """
-    query = select(func.count()).where(Job.queue_id == queue_id, Job.status == JobStatus.RUNNING)
-    return connection.execute(query).scalar_one()
-
-
-def _start(connection: Connection, worker_id: UUID, job_id: UUID, *, limited: bool) -> Claim | None:
-    job = connection.execute(
+    start = (
         transition(JobStatus.RUNNING)
-        .where(Job.id == job_id)
-        .values(attempt=Job.attempt + 1, lease_expires_at=func.now() + LEASE)
-        .returning(Job.id, Job.attempt, Job.task, Job.payload, Job.timeout_seconds, Job.ready_at)
-    ).one_or_none()
-    if job is None:
-        return None
-    connection.execute(
-        insert(JobAttempt).values(
-            job_id=job.id, attempt=job.attempt, worker_id=worker_id, ready_at=job.ready_at
+        .where(
+            Job.id == job_id,
+            exists().where(
+                Application.id == queue.application_id, Application.disabled_at.is_(None)
+            ),
+        )
+        # Not now(), which is the time before the wait for the queue's lock.
+        .values(attempt=Job.attempt + 1, lease_expires_at=func.clock_timestamp() + LEASE)
+        .returning(
+            Job.id,
+            Job.attempt,
+            Job.task,
+            Job.payload,
+            Job.timeout_seconds,
+            Job.ready_at,
+            Job.lease_expires_at,
         )
     )
+    if queue.concurrency_limit is not None:
+        running = (
+            select(func.count())
+            .where(Job.queue_id == queue.id, Job.status == JobStatus.RUNNING)
+            .correlate(None)
+            .scalar_subquery()
+        )
+        start = start.where(running < queue.concurrency_limit)
+    started = start.cte("started")
+    record = insert(JobAttempt).from_select(
+        ["job_id", "attempt", "worker_id", "ready_at", "started_at"],
+        select(
+            started.c.id,
+            started.c.attempt,
+            literal(worker_id),
+            started.c.ready_at,
+            started.c.lease_expires_at - LEASE,
+        ),
+    )
+    job = connection.execute(select(started).add_cte(record.cte("recorded"))).one_or_none()
+    if job is None:
+        return None
+    limited = queue.concurrency_limit is not None
     return Claim(job.id, job.attempt, job.task, job.payload, job.timeout_seconds, limited)
 
 

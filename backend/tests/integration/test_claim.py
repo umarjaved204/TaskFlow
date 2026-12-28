@@ -145,6 +145,28 @@ def test_a_claim_during_dispatch_waits_and_then_succeeds(
     assert claims == [Claim(job_id, 1, "t", {}, 60)]
 
 
+def test_waiting_for_the_lock_of_the_queue_is_not_running_time(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    job_id = UUID(add_jobs(engine, queue_id).pop())
+    claimer = Thread(target=claim, args=(engine, worker_id, job_id))
+    with engine.begin() as holder:  # as another claim from the same queue would
+        holder.execute(select(Queue.id).where(Queue.id == queue_id).with_for_update())
+        claimer.start()
+        wait_for_lock_waiters(engine, 1)
+        time.sleep(0.2)
+        released_at = holder.scalar(select(func.clock_timestamp()))
+    claimer.join(10)
+    [attempt] = attempts(engine, job_id)
+    assert attempt.started_at > released_at
+    assert job_lease(engine, job_id) == attempt.started_at + LEASE
+
+
+def job_lease(engine: Engine, job_id: UUID) -> Any:
+    with engine.connect() as connection:
+        return connection.scalar(select(Job.lease_expires_at).where(Job.id == job_id))
+
+
 def set_limit(engine: Engine, queue_id: UUID, limit: int) -> None:
     with engine.begin() as connection:
         connection.execute(
