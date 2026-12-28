@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Construction, SearchX } from 'lucide-react'
+import { SearchX } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, type RouteObject } from 'react-router'
 import { sessionQuery } from './api'
@@ -8,6 +8,7 @@ import { Shell } from './components/Shell'
 import { EmptyState, ErrorState, Loaded } from './components/states'
 import { ApplicationPage, Applications } from './pages/Applications'
 import { ApplicationScreen, ChosenApplication } from './pages/application'
+import { Analytics } from './pages/Analytics'
 import { Overview } from './pages/Overview'
 import { AuditLog } from './pages/AuditLog'
 import { JobPage } from './pages/Job'
@@ -33,17 +34,6 @@ function Crash() {
   return <ErrorState onRetry={() => location.reload()}>This page has crashed.</ErrorState>
 }
 
-function NotBuilt({ title }: { title: string }) {
-  return (
-    <>
-      <PageHeader title={title} />
-      <EmptyState icon={Construction} title="Not built yet">
-        <p>This screen comes in a later milestone.</p>
-      </EmptyState>
-    </>
-  )
-}
-
 function NotFound() {
   return (
     <>
@@ -57,11 +47,12 @@ function NotFound() {
   )
 }
 
-const BUILT: Record<string, ReactNode> = {
+const SCREENS: Record<string, ReactNode> = {
   jobs: <Jobs />,
   failed: <FailedJobs />,
   queues: <Queues />,
   schedules: <Schedules />,
+  '/analytics': <Analytics />,
   '/applications': <Applications />,
   '/workers': <Workers />,
   '/audit': <AuditLog />,
@@ -77,19 +68,13 @@ export const routes: RouteObject[] = [
         errorElement: <Crash />,
         children: [
           { index: true, element: <Overview /> },
-          ...GLOBAL_SCREENS.slice(1).map(({ path, label }) => ({
-            path,
-            element: BUILT[path] ?? <NotBuilt title={label} />,
-          })),
+          ...GLOBAL_SCREENS.slice(1).map(({ path }) => ({ path, element: SCREENS[path] })),
           {
             path: 'applications/:applicationId',
             element: <ApplicationScreen />,
             children: [
               { index: true, element: <ApplicationPage /> },
-              ...APPLICATION_SCREENS.map(({ path, label }) => ({
-                path,
-                element: BUILT[path] ?? <NotBuilt title={label} />,
-              })),
+              ...APPLICATION_SCREENS.map(({ path }) => ({ path, element: SCREENS[path] })),
               { path: 'jobs/:jobId', element: <JobPage /> },
             ],
           },

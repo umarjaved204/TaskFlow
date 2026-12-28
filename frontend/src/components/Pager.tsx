@@ -62,7 +62,13 @@ export function Pager({ view, query }: { view: View; query: PagedQuery }) {
 }
 
 /** Fades the rows of the last page or filter until the new ones arrive. */
-export function PageRows({ query, children }: { query: PagedQuery; children: ReactNode }) {
+export function PageRows({
+  query,
+  children,
+}: {
+  query: Pick<PagedQuery, 'isPlaceholderData'>
+  children: ReactNode
+}) {
   return (
     <div aria-busy={query.isPlaceholderData} className={query.isPlaceholderData ? 'opacity-50' : ''}>
       {children}
