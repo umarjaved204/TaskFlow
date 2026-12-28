@@ -41,5 +41,7 @@ export async function createClient(page: Page) {
   await send('/queues', { name: 'emails' })
   const submit = async (task: string, values: object = {}): Promise<string> =>
     (await send('/jobs', { queue: 'emails', task, ...values })).id
-  return { id, submit }
+  const schedule = (values: object) =>
+    send('/schedules', { queue: 'emails', task: 'hello', ...values })
+  return { id, submit, schedule }
 }
