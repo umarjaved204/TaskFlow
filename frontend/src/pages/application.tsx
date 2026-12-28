@@ -32,7 +32,8 @@ export function ApplicationScreen() {
                 </span>
               </p>
             )}
-            <Outlet />
+            {/* The key keeps one application's data and dialogs from showing under another. */}
+            <Outlet key={applicationId} />
           </>
         )
       }}

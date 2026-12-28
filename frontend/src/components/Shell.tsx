@@ -75,9 +75,17 @@ export function Shell() {
             <ol className="flex gap-2 text-muted">
               <li className="truncate">{match ? inAddress?.name : 'All applications'}</li>
               <li aria-hidden>/</li>
-              <li aria-current="page" className="whitespace-nowrap text-text">
-                {screen?.label ?? 'Not found'}
-              </li>
+              {match?.params['*'] && screen ? (
+                <li>
+                  <Link to={`/applications/${match.params.applicationId}/${screen.path}`} className="hover:underline">
+                    {screen.label}
+                  </Link>
+                </li>
+              ) : (
+                <li aria-current="page" className="whitespace-nowrap text-text">
+                  {screen?.label ?? 'Not found'}
+                </li>
+              )}
             </ol>
           </nav>
           <Picker
@@ -105,7 +113,8 @@ function Navigation({ application, compact }: { application?: Application; compa
       <li key={to}>
         <NavLink
           to={to}
-          end
+          // The job page also belongs to Jobs. /applications does not cover its applications.
+          end={!to.startsWith('/applications/')}
           title={label}
           className={({ isActive }) =>
             `flex h-10 items-center gap-3 rounded-input px-3 transition-colors ${

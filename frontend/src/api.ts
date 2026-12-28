@@ -12,6 +12,48 @@ export type Readiness = {
   postgres: 'up' | 'down'
   redis: 'up' | 'down'
 }
+export type Queue = { name: string }
+export type JobStatus =
+  | 'scheduled'
+  | 'pending'
+  | 'queued'
+  | 'running'
+  | 'retrying'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+export type JobSummary = {
+  id: string
+  queue: string
+  task: string
+  status: JobStatus
+  priority: number
+  timeout_seconds: number
+  max_retries: number
+  failure_count: number
+  failure_reason: 'retries_exhausted' | 'non_retryable' | null
+  cancel_requested_at: string | null
+  schedule: string | null
+  scheduled_for: string | null
+  ready_at: string
+  created_at: string
+}
+export type Job = JobSummary & {
+  payload: unknown
+  result: unknown
+  error_type: string | null
+  error_message: string | null
+}
+export type Attempt = {
+  attempt: number
+  ready_at: string
+  started_at: string
+  finished_at: string | null
+  outcome: 'completed' | 'failed' | 'released' | 'cancelled' | null
+  retry_delay_seconds: number | null
+  error_type: string | null
+  error_message: string | null
+}
 type Page<T> = { items: T[]; next_cursor: string | null }
 
 const POLL_MS = 2000
@@ -109,6 +151,52 @@ export const applicationsQuery = queryOptions({
     return found.sort((a, b) => a.name.localeCompare(b.name))
   },
 })
+
+export const queuesQuery = (applicationId: string) =>
+  queryOptions({
+    queryKey: ['queues', applicationId],
+    queryFn: ({ signal }) =>
+      request<{ items: Queue[] }>(`/applications/${applicationId}/queues`, { signal }),
+  })
+
+export type JobFilter = { queue: string; status: string; cursor: string }
+
+export const jobsQuery = (applicationId: string, filter: JobFilter) =>
+  queryOptions({
+    queryKey: ['jobs', applicationId, 'list', filter],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value))
+      return request<Page<JobSummary>>(`/applications/${applicationId}/jobs?${query}`, { signal })
+    },
+  })
+
+/** A job with its attempts, newest first. Null if there is no such job. */
+export const jobQuery = (applicationId: string, jobId: string) =>
+  queryOptions({
+    queryKey: ['jobs', applicationId, 'one', jobId],
+    queryFn: async ({ signal }): Promise<{ job: Job; attempts: Attempt[] } | null> => {
+      const path = `/applications/${applicationId}/jobs/${encodeURIComponent(jobId)}`
+      try {
+        // One after the other: once the job has ended, so has its last attempt.
+        const job = await request<Job>(path, { signal })
+        const { items } = await request<{ items: Attempt[] }>(`${path}/attempts`, { signal })
+        return { job, attempts: items.reverse() }
+      } catch (error) {
+        // 422: what is in the address is not an ID.
+        if (error instanceof ApiError && [404, 422].includes(error.status)) return null
+        throw error
+      }
+    },
+    // These never change again. A failed job can, because it can be retried.
+    refetchInterval: ({ state }) =>
+      ['completed', 'cancelled'].includes(state.data?.job.status ?? '') ? false : POLL_MS,
+  })
+
+/** Refreshes what is on the screen before it returns. */
+export async function changeJob(applicationId: string, jobId: string, action: 'cancel' | 'retry') {
+  await request(`/applications/${applicationId}/jobs/${jobId}/${action}`, { method: 'POST' })
+  await queryClient.invalidateQueries({ queryKey: ['jobs', applicationId] })
+}
 
 export const readinessQuery = queryOptions({
   queryKey: ['readiness'],

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Construction, SearchX } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { Link, type RouteObject } from 'react-router'
 import { sessionQuery } from './api'
 import { PageHeader } from './components/PageHeader'
@@ -7,6 +8,8 @@ import { Shell } from './components/Shell'
 import { EmptyState, ErrorState, Loaded } from './components/states'
 import { ApplicationScreen, ChosenApplication } from './pages/application'
 import { Overview } from './pages/Overview'
+import { JobPage } from './pages/Job'
+import { FailedJobs, Jobs } from './pages/jobs'
 import { SignIn } from './pages/SignIn'
 import { APPLICATION_SCREENS, GLOBAL_SCREENS } from './screens'
 
@@ -49,6 +52,8 @@ function NotFound() {
   )
 }
 
+const BUILT: Record<string, ReactNode> = { jobs: <Jobs />, failed: <FailedJobs /> }
+
 export const routes: RouteObject[] = [
   {
     element: <Root />,
@@ -66,10 +71,13 @@ export const routes: RouteObject[] = [
           {
             path: 'applications/:applicationId',
             element: <ApplicationScreen />,
-            children: APPLICATION_SCREENS.map(({ path, label }) => ({
-              path,
-              element: <NotBuilt title={label} />,
-            })),
+            children: [
+              ...APPLICATION_SCREENS.map(({ path, label }) => ({
+                path,
+                element: BUILT[path] ?? <NotBuilt title={label} />,
+              })),
+              { path: 'jobs/:jobId', element: <JobPage /> },
+            ],
           },
           ...APPLICATION_SCREENS.map(({ path, label }) => ({
             path,
