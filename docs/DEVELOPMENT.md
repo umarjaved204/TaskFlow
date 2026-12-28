@@ -126,7 +126,8 @@ To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend
 - All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
 - Every query is repeated every 2 s, but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
 - The filters and position of a job list are in its address. The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
-- `changeJob(...)` cancels or retries a job, then refreshes what is on the screen. A running job with a `cancel_requested_at` is shown as "Stopping"; the API has no such state.
+- `change(...)` changes a job, queue or schedule, then refreshes what is on the screen. The queue form sends only the fields that were edited.
+- A running job with a `cancel_requested_at` is shown as "Stopping"; the API has no such state.
 - Known gap: JavaScript rounds whole numbers above 2^53, so the job page shows such numbers in payloads and results slightly wrong. The API returns them exactly.
 - The browser remembers the last application in `localStorage`. Nothing else is stored there.
 
@@ -147,13 +148,13 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 | `/applications` | List and create applications |
 | `/applications/{id}` | Get one. `POST` to `/disable` or `/enable` to [stop it or let it carry on](#disabling-an-application) |
 | `/applications/{id}/keys` | List and create API keys. `POST` to `/{prefix}/revoke` to revoke one |
-| `/applications/{id}/queues` | Read, change, pause and resume its queues |
+| `/applications/{id}/queues` | Read, change, pause and resume its queues. The list also counts the jobs that are `waiting` (`pending` or `queued`) and `running` |
 | `/applications/{id}/jobs` | Read, cancel and retry its jobs |
 | `/applications/{id}/schedules` | Read, pause, resume and delete its schedules |
 | `/workers` | List workers with their [state and busy slots](#worker-status) |
 | `/audit` | List [audit records](#audit-log), optionally of one `application_id` |
 
-- Queue, job and schedule routes run their `/api/v1` counterparts (`taskflow/api/admin/resources.py`), so both have the same rules and give the same answers. The admin cannot create queues, jobs or schedules.
+- Queue, job and schedule routes run their `/api/v1` counterparts (`taskflow/api/admin/resources.py`), so both have the same rules and give the same answers, apart from the counts of the queue list. The admin cannot create queues, jobs or schedules.
 - Only admin routes take the application from the address. In `/api/v1` it comes from the key and nothing else.
 - A new key is in the answer that creates it and in no later one.
 - Applications, keys, jobs, workers and audit records are paged with `limit` and `cursor`, newest first. Queues and schedules are not, because their number is capped.
