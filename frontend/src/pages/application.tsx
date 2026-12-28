@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { AppWindow, CircleSlash } from 'lucide-react'
-import { Navigate, Outlet, useOutletContext, useParams } from 'react-router'
+import { Link, Navigate, Outlet, useOutletContext, useParams } from 'react-router'
 import { applicationsQuery } from '../api'
 import { PageHeader } from '../components/PageHeader'
 import type { ShellContext } from '../components/Shell'
@@ -33,7 +33,7 @@ export function ApplicationScreen() {
               </p>
             )}
             {/* The key keeps one application's data and dialogs from showing under another. */}
-            <Outlet key={applicationId} />
+            <Outlet key={applicationId} context={application} />
           </>
         )
       }}
@@ -54,10 +54,10 @@ export function ChosenApplication({ screen, title }: { screen: string; title: st
           <>
             <PageHeader title={title} />
             <EmptyState icon={AppWindow} title="No applications yet">
-              <p>Queues, jobs and schedules belong to an application. Create the first one with:</p>
-              <code className="mt-4 block rounded-input bg-surface-muted px-3 py-2 text-left font-mono text-code break-words text-text">
-                docker compose exec api python -m taskflow.admin create-app shop
-              </code>
+              <p>Queues, jobs and schedules belong to an application.</p>
+              <Link to="/applications" className="font-medium text-primary underline">
+                Create the first one
+              </Link>
             </EmptyState>
           </>
         )

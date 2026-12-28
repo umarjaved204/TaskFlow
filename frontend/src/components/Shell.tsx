@@ -33,7 +33,9 @@ export function Shell() {
   const { data: applications, isError } = useQuery(applicationsQuery)
   const navigate = useNavigate()
   const { pathname } = useLocation()
-  const match = useMatch('/applications/:applicationId/:screen/*')
+  const match = useMatch('/applications/:applicationId/*')
+  // Of /applications/:applicationId/jobs/:jobId. The page of the application itself has neither.
+  const [section = '', item] = match?.params['*']?.split('/') ?? []
   const [lastUsed, setLastUsed] = useState(readLastUsed)
 
   const inAddress = applications?.find(({ id }) => id === match?.params.applicationId)
@@ -46,11 +48,11 @@ export function Shell() {
 
   const screen =
     GLOBAL_SCREENS.find(({ path }) => path === pathname) ??
-    APPLICATION_SCREENS.find(({ path }) => path === (match?.params.screen ?? pathname.slice(1)))
+    APPLICATION_SCREENS.find(({ path }) => path === (match ? section : pathname.slice(1)))
 
   function choose(id: string) {
     setLastUsed(id)
-    if (match) void navigate(`/applications/${id}/${match.params.screen}`)
+    if (match) void navigate(`/applications/${id}/${section}`)
   }
 
   return (
@@ -73,11 +75,23 @@ export function Shell() {
           </Drawer>
           <nav aria-label="Breadcrumb" className="mr-auto hidden min-w-0 md:block">
             <ol className="flex gap-2 text-muted">
-              <li className="truncate">{match ? inAddress?.name : 'All applications'}</li>
+              <li className="truncate">
+                {match ? (
+                  <Link to={`/applications/${match.params.applicationId}`} className="hover:underline">
+                    {inAddress?.name}
+                  </Link>
+                ) : (
+                  'All applications'
+                )}
+              </li>
               <li aria-hidden>/</li>
-              {match?.params['*'] && screen ? (
+              {match && !section ? (
+                <li aria-current="page" className="whitespace-nowrap text-text">
+                  API keys
+                </li>
+              ) : item && screen ? (
                 <li>
-                  <Link to={`/applications/${match.params.applicationId}/${screen.path}`} className="hover:underline">
+                  <Link to={`/applications/${match?.params.applicationId}/${screen.path}`} className="hover:underline">
                     {screen.label}
                   </Link>
                 </li>

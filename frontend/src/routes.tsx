@@ -6,13 +6,16 @@ import { sessionQuery } from './api'
 import { PageHeader } from './components/PageHeader'
 import { Shell } from './components/Shell'
 import { EmptyState, ErrorState, Loaded } from './components/states'
+import { ApplicationPage, Applications } from './pages/Applications'
 import { ApplicationScreen, ChosenApplication } from './pages/application'
 import { Overview } from './pages/Overview'
+import { AuditLog } from './pages/AuditLog'
 import { JobPage } from './pages/Job'
 import { FailedJobs, Jobs } from './pages/jobs'
 import { Queues } from './pages/Queues'
 import { Schedules } from './pages/Schedules'
 import { SignIn } from './pages/SignIn'
+import { Workers } from './pages/Workers'
 import { APPLICATION_SCREENS, GLOBAL_SCREENS } from './screens'
 
 function Root() {
@@ -59,6 +62,9 @@ const BUILT: Record<string, ReactNode> = {
   failed: <FailedJobs />,
   queues: <Queues />,
   schedules: <Schedules />,
+  '/applications': <Applications />,
+  '/workers': <Workers />,
+  '/audit': <AuditLog />,
 }
 
 export const routes: RouteObject[] = [
@@ -73,12 +79,13 @@ export const routes: RouteObject[] = [
           { index: true, element: <Overview /> },
           ...GLOBAL_SCREENS.slice(1).map(({ path, label }) => ({
             path,
-            element: <NotBuilt title={label} />,
+            element: BUILT[path] ?? <NotBuilt title={label} />,
           })),
           {
             path: 'applications/:applicationId',
             element: <ApplicationScreen />,
             children: [
+              { index: true, element: <ApplicationPage /> },
               ...APPLICATION_SCREENS.map(({ path, label }) => ({
                 path,
                 element: BUILT[path] ?? <NotBuilt title={label} />,
