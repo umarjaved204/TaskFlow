@@ -54,7 +54,10 @@ def create_app() -> FastAPI:
         redis.close()
         engine.dispose()
 
-    app = FastAPI(title="TaskFlow", version="0.1.0", lifespan=lifespan)
+    # FastAPI's own docs pages run scripts from a CDN. The dashboard's build has a /docs of its own.
+    app = FastAPI(
+        title="TaskFlow", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None
+    )
     app.state.settings = settings
     app.state.engine = engine
     app.state.redis = redis

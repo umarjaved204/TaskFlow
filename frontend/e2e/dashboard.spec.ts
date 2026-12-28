@@ -89,9 +89,7 @@ test('if the API stops, the last data stays, marked as out of date', async ({ pa
   await expect(page.getByText('Out of date.')).toHaveCount(0)
 })
 
-test('foreign scripts do not run, other sites cannot frame it, and /docs works', async ({
-  page,
-}) => {
+test('foreign scripts do not run and other sites cannot frame it', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByLabel('Password')).toBeVisible()
   const blocked = await page.evaluate(async () => {
@@ -112,9 +110,26 @@ test('foreign scripts do not run, other sites cannot frame it, and /docs works',
   await page.goto('about:blank')
   await page.setContent(`<iframe src="${address}"></iframe>`)
   await expect.poll(() => page.frames()[1]?.url()).toBe('chrome-error://chromewebdata/')
+})
 
+test('/docs can send requests, and loads nothing from elsewhere', async ({ page, baseURL }) => {
+  const foreign: string[] = []
+  const violations: string[] = []
+  page.on('request', (request) => {
+    const { origin, protocol } = new URL(request.url())
+    if (protocol !== 'data:' && origin !== new URL(baseURL ?? '').origin) foreign.push(request.url())
+  })
+  page.on('console', (message) => {
+    if (message.text().includes('Content Security Policy')) violations.push(message.text())
+  })
   await page.goto('/docs')
   await expect(page.getByText('/api/v1/jobs', { exact: true }).first()).toBeVisible()
+  await page.getByText('/healthz', { exact: true }).click()
+  await page.getByRole('button', { name: 'Try it out' }).click()
+  await page.getByRole('button', { name: 'Execute' }).click()
+  await expect(page.getByText('"alive"').first()).toBeVisible()
+  expect(foreign).toEqual([])
+  expect(violations).toEqual([])
 })
 
 test('works by keyboard', async ({ page }) => {

@@ -151,7 +151,8 @@ The image builds `frontend/`, and the API serves it at `/`. [DESIGN.md](../DESIG
 To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend/` and open <http://127.0.0.1:5173>. API requests are passed on to port 8000. To see a change on port 8000, build the image again.
 
 - `taskflow/api/dashboard.py` answers only what no route matches, so the API keeps its own `404`s and `405`s. An unknown address opens the dashboard, which then shows that screen. Unknown addresses under `/api` and `/assets` stay `404`.
-- Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has no such policy, because it loads its scripts from a CDN.
+- Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has the same policy, except that Swagger UI may also set inline styles and use `data:` images.
+- `/docs` is a second page of this build (`docs.html`), with the Swagger UI version from `package-lock.json`. FastAPI's own `/docs` and `/redoc` are off: they run scripts from a CDN, and any script on this address could act as a signed-in admin. An API without a built dashboard has no `/docs`, only `/openapi.json`. With `npm run dev`, the page is at `/docs.html`.
 - All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
 - Every query is repeated every 2 s (the analytics every 30 s), but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
 - The filters and position of a paged list are in its address (`useView` in `Pager.tsx`). The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
