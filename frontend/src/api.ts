@@ -94,6 +94,29 @@ export type Worker = {
   started_at: string
   last_seen_at: string
 }
+export type Overview = {
+  unfinished: Record<'scheduled' | 'pending' | 'queued' | 'running' | 'retrying', number>
+  /** Attempts of the last hour. */
+  completed: number
+  failed: number
+  /** Without those that are stopped or dead. */
+  workers: number
+  busy: number
+  slots: number
+}
+export const PERIODS = ['hour', 'day', 'week'] as const
+export type Period = (typeof PERIODS)[number]
+/** Times are in seconds, and null if no attempt ended. */
+export type Stats = {
+  completed: number
+  failed: number
+  waiting_median: number | null
+  waiting_p95: number | null
+  running_median: number | null
+  running_p95: number | null
+}
+export type Bucket = Stats & { start: string; end: string }
+export type Analytics = { total: Stats; buckets: Bucket[] }
 export type AuditRecord = {
   id: string
   actor: string
@@ -278,6 +301,18 @@ export const workersQuery = (cursor: string) =>
 
 export const auditQuery = (application_id: string, cursor: string) =>
   pageQuery<AuditRecord>(['audit'], '/audit', { application_id, cursor })
+
+export const overviewQuery = queryOptions({
+  queryKey: ['overview'],
+  queryFn: ({ signal }) => request<Overview>('/overview', { signal }),
+})
+
+export const analyticsQuery = (period: Period) =>
+  queryOptions({
+    queryKey: ['analytics', period],
+    queryFn: ({ signal }) => request<Analytics>(`/analytics?period=${period}`, { signal }),
+    refetchInterval: 30_000, // it reads every attempt of the period
+  })
 
 export const readinessQuery = queryOptions({
   queryKey: ['readiness'],

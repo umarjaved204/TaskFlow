@@ -36,3 +36,42 @@ export function formatTimeIn(value: string, timeZone: string): string | null {
     return null
   }
 }
+
+/** A length of time that can be missing. */
+export const seconds = (value: number | null) => (value === null ? '–' : duration(value * 1000))
+
+const COUNT = new Intl.NumberFormat()
+export const formatCount = (value: number) => COUNT.format(value)
+
+const PERCENT = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
+
+/** Of the attempts that succeeded or failed. */
+export function failureRate({ completed, failed }: { completed: number; failed: number }): string {
+  if (completed + failed === 0) return '–'
+  const rate = failed / (completed + failed)
+  // Rounding must not hide the failures.
+  return rate > 0 && rate < 0.001 ? `<${PERCENT.format(0.001)}` : PERCENT.format(rate)
+}
+
+const RANGE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const CLOCK = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+
+export const formatRange = (start: string, end: string) =>
+  RANGE.formatRange(new Date(start), new Date(end))
+export const formatClock = (value: string) => CLOCK.format(new Date(value))
+export const formatDay = (value: string) => DAY.format(new Date(value))
+
+/** 1, 2 or 5 times a power of ten, so that at most 5 steps reach the value. */
+export function axisStep(max: number): number {
+  if (max <= 0) return 1
+  const power = 10 ** Math.floor(Math.log10(max / 5))
+  return power * ([1, 2, 5].find((factor) => factor * power * 5 >= max) ?? 10)
+}
+
+/** The same for seconds. Above two minutes, the steps are whole minutes, then hours. */
+export function axisTimeStep(max: number): number {
+  if (max <= 120) return Math.max(0.001, axisStep(max)) // shorter times are shown as 0 ms
+  const unit = max <= 7200 ? 60 : 3600
+  return unit * Math.max(1, axisStep(max / unit))
+}

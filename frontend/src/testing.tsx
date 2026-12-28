@@ -2,11 +2,19 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, render } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { vi } from 'vitest'
-import { queryClient, type Application } from './api'
+import { queryClient, type Application, type Overview } from './api'
 import { routes } from './routes'
 
 export const SESSION = { csrf_token: 'token-1', expires_at: '2030-01-01T00:00:00Z' }
 export const READY = { status: 'ready', postgres: 'up', redis: 'up' }
+export const OVERVIEW: Overview = {
+  unfinished: { scheduled: 0, pending: 0, queued: 0, running: 0, retrying: 0 },
+  completed: 0,
+  failed: 0,
+  workers: 1,
+  busy: 0,
+  slots: 4,
+}
 
 export function app(id: string, disabled_at: string | null = null): Application {
   return { id, name: `${id}-app`, created_at: '2026-01-01T00:00:00Z', disabled_at }
@@ -24,6 +32,7 @@ export function serve(applications: Application[], handlers: Record<string, Hand
     'GET /api/admin/v1/session': () => Response.json(SESSION),
     'GET /api/admin/v1/applications': () =>
       Response.json({ items: applications, next_cursor: null }),
+    'GET /api/admin/v1/overview': () => Response.json(OVERVIEW),
     'GET /readyz': () => Response.json(READY),
     ...handlers,
   }

@@ -82,10 +82,11 @@ test('if the API stops, the last data stays, marked as out of date', async ({ pa
   await signIn(page)
   await expect(page.getByRole('heading', { name: 'Postgres' })).toBeVisible()
   await page.context().setOffline(true)
-  await expect(page.getByText('Out of date.')).toBeVisible()
+  // The numbers and the services come from different requests.
+  await expect(page.getByText('Out of date.')).toHaveCount(2)
   await expect(page.getByRole('heading', { name: 'Postgres' })).toBeVisible()
   await page.context().setOffline(false)
-  await expect(page.getByText('Out of date.')).toBeHidden()
+  await expect(page.getByText('Out of date.')).toHaveCount(0)
 })
 
 test('foreign scripts do not run, other sites cannot frame it, and /docs works', async ({
