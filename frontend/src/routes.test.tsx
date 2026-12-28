@@ -1,53 +1,10 @@
-import { focusManager, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { focusManager } from '@tanstack/react-query'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { queryClient, type Application } from './api'
-import { routes } from './routes'
-
-const SESSION = { csrf_token: 'token-1', expires_at: '2030-01-01T00:00:00Z' }
-const READY = { status: 'ready', postgres: 'up', redis: 'up' }
-
-function app(id: string, disabled_at: string | null = null): Application {
-  return { id, name: `${id}-app`, created_at: '2026-01-01T00:00:00Z', disabled_at }
-}
-
-type Handler = (init: RequestInit, url: string) => Response | Promise<Response>
-
-function refuse(status: number, message: string) {
-  return Response.json({ error: { code: 'x', message } }, { status })
-}
-
-/** Answers like the API does for a signed-in admin, except where a handler is given. */
-function serve(applications: Application[], handlers: Record<string, Handler> = {}) {
-  const answers: Record<string, Handler> = {
-    'GET /api/admin/v1/session': () => Response.json(SESSION),
-    'GET /api/admin/v1/applications': () =>
-      Response.json({ items: applications, next_cursor: null }),
-    'GET /readyz': () => Response.json(READY),
-    ...handlers,
-  }
-  const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {
-    const answer = answers[`${init.method ?? 'GET'} ${url.split('?')[0]}`]
-    if (!answer) throw new Error(`Unexpected request: ${init.method} ${url}`)
-    return answer(init, url)
-  })
-  vi.stubGlobal('fetch', fetch)
-  return { fetch, answers }
-}
-
-function open(path: string) {
-  const router = createMemoryRouter(routes, { initialEntries: [path] })
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  )
-  return router
-}
+import { queryClient } from './api'
+import { app, open, READY, refresh, refuse, serve, SESSION } from './testing'
 
 const picker = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Application' })
-const refresh = () => act(() => queryClient.refetchQueries())
 
 afterEach(() => {
   focusManager.setFocused(undefined)

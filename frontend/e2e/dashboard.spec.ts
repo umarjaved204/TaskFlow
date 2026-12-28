@@ -1,8 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import { ADMIN, createApplication, PASSWORD, post, signIn, title } from './helpers'
 
-const PASSWORD = process.env.TASKFLOW_ADMIN_PASSWORD ?? ''
-const ADMIN = '/api/admin/v1'
 const SCREENS = [
   ['/', 'Overview'],
   ['/analytics', 'Analytics'],
@@ -17,32 +15,7 @@ const APPLICATION_SCREENS = [
   ['schedules', 'Schedules'],
 ] as const
 
-const title = (page: Page, name: string) => page.getByRole('heading', { name, level: 1, exact: true })
 const picker = (page: Page) => page.getByRole('combobox', { name: 'Application' })
-
-async function signIn(page: Page, path = '/') {
-  await page.goto(path)
-  await page.getByLabel('Password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
-}
-
-/** Changes something through the admin API, with the session of the page. */
-async function post(page: Page, path: string, data?: object) {
-  const { csrf_token } = await (await page.request.get(`${ADMIN}/session`)).json()
-  const headers = { Origin: new URL(page.url()).origin, 'X-CSRF-Token': csrf_token }
-  const response = await page.request.post(`${ADMIN}${path}`, { data, headers })
-  expect(response.ok(), await response.text()).toBe(true)
-  return response.json()
-}
-
-async function createApplication(page: Page): Promise<{ id: string; name: string }> {
-  return post(page, '/applications', { name: `browser-${randomUUID()}` })
-}
-
-test.beforeAll(() => {
-  if (!PASSWORD) throw new Error('Set TASKFLOW_ADMIN_PASSWORD to the password of the running stack')
-})
 
 test('signs in, survives a reload and signs out', async ({ page }) => {
   await page.goto('/')
