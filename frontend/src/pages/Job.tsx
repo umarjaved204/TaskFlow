@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Hourglass, SearchX } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useParams } from 'react-router'
-import { changeJob, jobQuery, type Attempt, type Job } from '../api'
+import { change, jobQuery, type Attempt, type Job } from '../api'
 import { Button } from '../components/Button'
 import { CodeBlock } from '../components/CodeBlock'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -141,7 +141,7 @@ function Details({ job, attempts, applicationId, now }: DetailsProps) {
           confirmLabel="Cancel job"
           dismissLabel="Keep job"
           danger
-          onConfirm={() => changeJob(applicationId, job.id, 'cancel')}
+          onConfirm={() => change(applicationId, 'jobs', `${job.id}/cancel`)}
           onClose={close}
         >
           <p>
@@ -153,7 +153,7 @@ function Details({ job, attempts, applicationId, now }: DetailsProps) {
       {asking === 'retry' && (
         <RetryDialog
           job={job}
-          onConfirm={() => changeJob(applicationId, job.id, 'retry')}
+          onConfirm={() => change(applicationId, 'jobs', `${job.id}/retry`)}
           onClose={close}
         />
       )}

@@ -10,6 +10,8 @@ import { ApplicationScreen, ChosenApplication } from './pages/application'
 import { Overview } from './pages/Overview'
 import { JobPage } from './pages/Job'
 import { FailedJobs, Jobs } from './pages/jobs'
+import { Queues } from './pages/Queues'
+import { Schedules } from './pages/Schedules'
 import { SignIn } from './pages/SignIn'
 import { APPLICATION_SCREENS, GLOBAL_SCREENS } from './screens'
 
@@ -52,7 +54,12 @@ function NotFound() {
   )
 }
 
-const BUILT: Record<string, ReactNode> = { jobs: <Jobs />, failed: <FailedJobs /> }
+const BUILT: Record<string, ReactNode> = {
+  jobs: <Jobs />,
+  failed: <FailedJobs />,
+  queues: <Queues />,
+  schedules: <Schedules />,
+}
 
 export const routes: RouteObject[] = [
   {

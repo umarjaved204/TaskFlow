@@ -12,7 +12,29 @@ export type Readiness = {
   postgres: 'up' | 'down'
   redis: 'up' | 'down'
 }
-export type Queue = { name: string }
+export type QueueSettings = {
+  default_timeout_seconds: number
+  max_retries: number
+  retry_initial_delay_seconds: number
+  retry_multiplier: number
+  retry_max_delay_seconds: number
+  concurrency_limit: number | null
+}
+export type Queue = QueueSettings & {
+  name: string
+  paused_at: string | null
+  waiting: number
+  running: number
+}
+export type Schedule = {
+  name: string
+  cron: string
+  timezone: string
+  queue: string
+  task: string
+  next_run_at: string | null
+  paused_at: string | null
+}
 export type JobStatus =
   | 'scheduled'
   | 'pending'
@@ -63,6 +85,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** For a request that is not valid. A field is a path, such as "body.max_retries". */
+    readonly details: { field: string; message: string }[] = [],
   ) {
     super(message)
   }
@@ -97,7 +121,7 @@ export async function request<T>(
   if (!response.ok) {
     const answer = await response.json().catch(() => null)
     const message = answer?.error?.message ?? `The API answered with HTTP ${response.status}.`
-    throw new ApiError(response.status, message)
+    throw new ApiError(response.status, message, answer?.error?.details)
   }
   return response.status === 204 ? (undefined as T) : response.json()
 }
@@ -159,6 +183,13 @@ export const queuesQuery = (applicationId: string) =>
       request<{ items: Queue[] }>(`/applications/${applicationId}/queues`, { signal }),
   })
 
+export const schedulesQuery = (applicationId: string) =>
+  queryOptions({
+    queryKey: ['schedules', applicationId],
+    queryFn: ({ signal }) =>
+      request<{ items: Schedule[] }>(`/applications/${applicationId}/schedules`, { signal }),
+  })
+
 export type JobFilter = { queue: string; status: string; cursor: string }
 
 export const jobsQuery = (applicationId: string, filter: JobFilter) =>
@@ -192,10 +223,15 @@ export const jobQuery = (applicationId: string, jobId: string) =>
       ['completed', 'cancelled'].includes(state.data?.job.status ?? '') ? false : POLL_MS,
   })
 
-/** Refreshes what is on the screen before it returns. */
-export async function changeJob(applicationId: string, jobId: string, action: 'cancel' | 'retry') {
-  await request(`/applications/${applicationId}/jobs/${jobId}/${action}`, { method: 'POST' })
-  await queryClient.invalidateQueries({ queryKey: ['jobs', applicationId] })
+/** Changes something of an application, and refreshes what is on the screen before it returns. */
+export async function change(
+  applicationId: string,
+  kind: 'jobs' | 'queues' | 'schedules',
+  path: string,
+  options: Options = { method: 'POST' },
+) {
+  await request(`/applications/${applicationId}/${kind}/${path}`, options)
+  await queryClient.invalidateQueries({ queryKey: [kind, applicationId] })
 }
 
 export const readinessQuery = queryOptions({

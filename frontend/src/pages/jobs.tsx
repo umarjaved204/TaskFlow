@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, CircleCheck, ListChecks } from 'lucide-react
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
-  changeJob,
+  change,
   jobsQuery,
   queuesQuery,
   type JobFilter,
@@ -98,6 +98,7 @@ export function FailedJobs() {
     CREATED,
     {
       label: 'Action',
+      pinned: true,
       cell: (job) => (
         <Button
           variant="secondary"
@@ -123,7 +124,7 @@ export function FailedJobs() {
       {retrying && (
         <RetryDialog
           job={retrying}
-          onConfirm={() => changeJob(applicationId, retrying.id, 'retry')}
+          onConfirm={() => change(applicationId, 'jobs', `${retrying.id}/retry`)}
           onClose={() => setRetrying(undefined)}
         />
       )}
@@ -162,7 +163,7 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
   const names = new Set(queues.data?.items.map(({ name }) => name))
   if (filter.queue) names.add(filter.queue)
 
-  function change(values: Record<string, string>, trail: string[] = []) {
+  function show(values: Record<string, string>, trail: string[] = []) {
     const next = new URLSearchParams(params)
     for (const [name, value] of Object.entries(values)) {
       if (value) next.set(name, value)
@@ -178,7 +179,7 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
         <Select
           label="Queue"
           value={filter.queue}
-          onChange={(event) => change({ queue: event.target.value, cursor: '' })}
+          onChange={(event) => show({ queue: event.target.value, cursor: '' })}
         >
           <option value="">All queues</option>
           {[...names].sort().map((name) => (
@@ -189,7 +190,7 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
           <Select
             label="State"
             value={status}
-            onChange={(event) => change({ status: event.target.value, cursor: '' })}
+            onChange={(event) => show({ status: event.target.value, cursor: '' })}
           >
             <option value="">All states</option>
             {STATUSES.map((name) => (
@@ -226,7 +227,7 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
           <Button
             variant="secondary"
             disabled={!cursor}
-            onClick={() => change({ cursor: newer.at(-1) ?? '' }, newer.slice(0, -1))}
+            onClick={() => show({ cursor: newer.at(-1) ?? '' }, newer.slice(0, -1))}
           >
             <ChevronLeft aria-hidden className="size-4" />
             {/* A bookmarked page does not know the one before it. */}
@@ -235,8 +236,10 @@ function JobList({ label, columns, status, choosesStatus, children }: JobListPro
           <Button
             variant="secondary"
             disabled={!older}
+            // Not disabled while it loads, because that would take the focus away.
+            aria-disabled={jobs.isPlaceholderData}
             onClick={() => {
-              if (older && !jobs.isPlaceholderData) change({ cursor: older }, [...newer, cursor])
+              if (older && !jobs.isPlaceholderData) show({ cursor: older }, [...newer, cursor])
             }}
           >
             Older
