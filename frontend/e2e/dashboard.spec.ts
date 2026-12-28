@@ -137,6 +137,9 @@ test('works by keyboard', async ({ page }) => {
 test('works on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
   await signIn(page)
+  // Without any application, the picker is disabled.
+  await createApplication(page)
+  await expect(picker(page)).toBeEnabled()
   const open = page.getByRole('button', { name: 'Open navigation' })
   await open.click()
   const drawer = page.getByRole('dialog', { name: 'Navigation' })
@@ -159,6 +162,7 @@ test('works on a phone', async ({ page }) => {
   // Turning the phone must not leave the page behind an invisible dialog.
   await open.click()
   await page.setViewportSize({ width: 800, height: 360 })
+  await expect(drawer).toBeHidden()
   await picker(page).focus()
   await expect(picker(page)).toBeFocused()
 })
