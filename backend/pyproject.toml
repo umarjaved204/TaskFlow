@@ -31,11 +31,12 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+"load/**" = ["S603"]  # it runs docker and git
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "migrations", "examples"]
+files = ["src", "tests", "migrations", "examples", "load"]
 
 [tool.pytest.ini_options]
 # tests/e2e starts and stops the workers of the running stack, so it only runs when named.

@@ -1,0 +1,19 @@
+# Added to docker-compose.yml for load tests. With the project name in stack.py, this stack has its
+# own containers, image, data and free ports, and so never meets the normal one.
+x-image: &image
+  image: taskflow-load
+
+services:
+  postgres:
+    ports: !override ["127.0.0.1::5432"]
+  redis:
+    ports: !reset []
+  migrate: *image
+  api:
+    <<: *image
+    ports: !override ["127.0.0.1::8000"]
+    environment:
+      # The tests measure how fast the API is, not how well it refuses.
+      TASKFLOW_RATE_LIMIT_PER_MINUTE: 0
+  scheduler: *image
+  worker: *image
