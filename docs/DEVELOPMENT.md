@@ -125,6 +125,9 @@ To work on it, start the stack, then run `npm ci` and `npm run dev` in `frontend
 - Its content security policy allows only its own files, and no other site can show it in a frame. `/docs` has no such policy, because it loads its scripts from a CDN.
 - All requests go through `request(...)` in `src/api.ts`. A `401` replaces the screen with the sign-in page and keeps the address, so signing in leads back to it.
 - Every query is repeated every 2 s, but not while the tab is hidden. Show its data with `Loaded`, which covers loading, errors and data that is out of date.
+- The filters and position of a job list are in its address. The API only pages towards older jobs, so the browser's history entry keeps the way back. A bookmarked page offers "Newest" instead of "Newer".
+- `changeJob(...)` cancels or retries a job, then refreshes what is on the screen. A running job with a `cancel_requested_at` is shown as "Stopping"; the API has no such state.
+- Known gap: JavaScript rounds whole numbers above 2^53, so the job page shows such numbers in payloads and results slightly wrong. The API returns them exactly.
 - The browser remembers the last application in `localStorage`. Nothing else is stored there.
 
 The browser tests need the stack's password, and Chromium from `npx playwright install chromium`:
