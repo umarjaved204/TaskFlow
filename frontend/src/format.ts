@@ -17,3 +17,22 @@ export function duration(ms: number): string {
 export function between(start: string, end: string | number): string {
   return duration(new Date(end).getTime() - Date.parse(start))
 }
+
+const LOCAL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+
+export function formatTime(value: string): string {
+  return LOCAL.format(new Date(value))
+}
+
+/** Null if the browser does not know the timezone. The server can know more of them. */
+export function formatTimeIn(value: string, timeZone: string): string | null {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+      timeZone,
+    }).format(new Date(value))
+  } catch {
+    return null
+  }
+}

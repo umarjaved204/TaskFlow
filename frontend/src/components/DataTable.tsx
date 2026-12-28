@@ -6,6 +6,8 @@ export type Column<T> = {
   /** Left out on phones. The page of the row shows it. */
   wide?: boolean
   numeric?: boolean
+  /** Stays in sight at the right edge when the table scrolls sideways. */
+  pinned?: boolean
 }
 
 type Props<T> = {
@@ -16,10 +18,10 @@ type Props<T> = {
 }
 
 export function DataTable<T>({ label, columns, rows, rowKey }: Props<T>) {
-  const look = ({ wide, numeric }: Column<T>) =>
+  const look = ({ wide, numeric, pinned }: Column<T>) =>
     `border-b border-border px-2 first:pl-0 last:pr-0 md:px-3 ${wide ? 'hidden md:table-cell' : ''} ${
-      numeric ? 'text-right tabular-nums' : 'text-left'
-    }`
+      numeric ? 'text-right whitespace-nowrap tabular-nums' : 'text-left'
+    } ${pinned ? 'sticky right-0 bg-surface group-hover:bg-surface-muted' : ''}`
   return (
     // A header cannot stick to the page from inside a box that scrolls sideways.
     <div className="overflow-x-auto xl:overflow-visible">
@@ -39,7 +41,7 @@ export function DataTable<T>({ label, columns, rows, rowKey }: Props<T>) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-surface-muted">
+            <tr key={rowKey(row)} className="group hover:bg-surface-muted">
               {columns.map((column) => (
                 <td key={column.label} className={`h-12 ${look(column)}`}>
                   {column.cell(row)}

@@ -2,10 +2,12 @@ import {
   Ban,
   CalendarClock,
   CircleCheck,
+  CircleDot,
   CircleX,
   Clock,
   Hourglass,
   Layers,
+  Pause,
   Play,
   RotateCw,
   Undo2,
@@ -28,6 +30,8 @@ const STATES = {
   completed: ['Completed', CircleCheck, SUCCESS],
   failed: ['Failed', CircleX, FAILED],
   cancelled: ['Cancelled', Ban, NEUTRAL],
+  active: ['Active', CircleDot, SUCCESS],
+  paused: ['Paused', Pause, WARNING],
   released: ['Released', Undo2, NEUTRAL],
 } as const
 

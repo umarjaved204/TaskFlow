@@ -1,7 +1,8 @@
 import { useMutation } from '@tanstack/react-query'
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { describe } from '../api'
 import { Button } from './Button'
+import { Dialog } from './Dialog'
 
 type Props = {
   title: string
@@ -28,20 +29,10 @@ export function ConfirmDialog({
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const action = useMutation({ mutationFn: onConfirm, onSuccess: () => dialog.current?.close() })
-  useEffect(() => dialog.current?.showModal(), [])
 
   return (
-    <dialog
-      ref={dialog}
-      onClose={onClose}
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-text`}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-dialog border border-border bg-surface p-6 text-text backdrop:bg-black/40"
-    >
-      <h2 id={`${id}-title`} className="text-section">
-        {title}
-      </h2>
-      <div id={`${id}-text`} className="mt-2 text-muted">
+    <Dialog title={title} dialog={dialog} describedBy={id} onClose={onClose}>
+      <div id={id} className="mt-2 text-muted">
         {children}
       </div>
       {action.isError && (
@@ -62,6 +53,6 @@ export function ConfirmDialog({
           {confirmLabel}
         </Button>
       </div>
-    </dialog>
+    </Dialog>
   )
 }

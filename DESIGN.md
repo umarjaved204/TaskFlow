@@ -87,16 +87,18 @@ There are ten, plus sign-in: Overview, Jobs, Job, Failed jobs, Queues, Schedules
 Reuse these before writing a new one.
 
 - **Button** (`Button.tsx`): `primary`, `secondary`, `ghost` and `danger`. 40px high, or 44px square with only an icon
-- **Field** (`Field.tsx`): a label, an input and its error
+- **Field** (`Field.tsx`): a label, an input, an optional hint and its error
 - **ConfirmDialog** (`ConfirmDialog.tsx`): says what will happen, and focuses Cancel first. Use `danger` if the action stops or deletes something
+- **Dialog** (`Dialog.tsx`): the frame of ConfirmDialog, also for a short form
+- **IconAction** (`IconAction.tsx`): an action in a table row. Its label names the action and the row
 - **Loaded** (`states.tsx`): wraps everything that comes from the API. It shows loading, errors, and data that is out of date
 - **EmptyState** (`states.tsx`): says what is missing and what to do next
 - **PageHeader** (`PageHeader.tsx`): the page's title, also for the browser tab
 - **StatusBadge** (`StatusBadge.tsx`): a small pill with the state's icon and text. Add new states there
-- **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`. Lists are newest first and paged with Newer and Older
+- **DataTable** (`DataTable.tsx`): rows of 48px with thin dividers, IDs in monospace, numbers aligned right and in tabular numerals. The header sticks from 1280px; below that, a wide table scrolls sideways. Mark columns that phones leave out as `wide`, and the actions as `pinned`, so that they stay in sight. Lists are newest first and paged with Newer and Older
 - **CodeBlock** (`CodeBlock.tsx`): any JSON value as plain text, cut if it is long
 - **Select** (`Select.tsx`): a label and a list of choices
-- **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` from `format.ts`
+- **Time** (`Time.tsx`): a date and time in the browser's timezone. For lengths of time, use `duration` from `format.ts`, and `formatTimeIn` for another timezone
 
 ## Motion
 

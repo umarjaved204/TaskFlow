@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { duration } from './format'
+import { duration, formatTimeIn } from './format'
 
 test.each([
   [-40, '0 ms'],
@@ -12,4 +12,9 @@ test.each([
   [273_600_000, '3 d 4 h'],
 ])('%d ms is %s', (ms, text) => {
   expect(duration(ms)).toBe(text)
+})
+
+test('a time is shown in a given timezone, if the browser knows it', () => {
+  expect(formatTimeIn('2026-01-01T08:30:00Z', 'Europe/Berlin')).toContain('9:30:00')
+  expect(formatTimeIn('2026-01-01T08:30:00Z', 'Factory')).toBeNull()
 })

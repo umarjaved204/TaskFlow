@@ -17,7 +17,7 @@ export function Button({ variant = 'primary', icon, className = '', ...props }: 
   return (
     <button
       type="button"
-      className={`inline-flex items-center justify-center gap-2 rounded-full font-medium whitespace-nowrap transition-colors active:opacity-90 disabled:pointer-events-none disabled:opacity-50 ${icon ? 'size-11 shrink-0' : 'h-10 px-4'} ${VARIANTS[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-full font-medium whitespace-nowrap transition-colors active:opacity-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50 ${icon ? 'size-11 shrink-0' : 'h-10 px-4'} ${VARIANTS[variant]} ${className}`}
       {...props}
     />
   )

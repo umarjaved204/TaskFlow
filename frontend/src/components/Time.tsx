@@ -1,10 +1,10 @@
-const FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+import { formatTime } from '../format'
 
 /** In the timezone of the browser. */
 export function Time({ value }: { value: string }) {
   return (
     <time dateTime={value} className="whitespace-nowrap tabular-nums">
-      {FORMAT.format(new Date(value))}
+      {formatTime(value)}
     </time>
   )
 }
