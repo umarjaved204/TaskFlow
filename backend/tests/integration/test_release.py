@@ -29,22 +29,24 @@ def attempts(engine: Engine, job_id: UUID) -> Sequence[Any]:
 
 
 @pytest.fixture
-def mine(engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs) -> Claim:
+def mine(
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> Claim:
     """A running job that has failed twice before, and has no retries left."""
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with engine.begin() as connection:
         connection.execute(
             update(Job).where(Job.id == job_id).values(max_retries=2, failure_count=2, attempt=2)
         )
-    claimed = claim(engine, worker_id, job_id)
+    claimed = claim(worker_engine, worker_id, job_id)
     assert claimed is not None
     return claimed
 
 
 def test_a_release_leaves_the_retry_budget_alone(
-    engine: Engine, worker_id: UUID, mine: Claim
+    engine: Engine, worker_engine: Engine, worker_id: UUID, mine: Claim
 ) -> None:
-    assert finish(engine, mine, RELEASED) == "pending"
+    assert finish(worker_engine, mine, RELEASED) == "pending"
     job = job_row(engine, mine.job_id)
     assert (job.failure_count, job.failure_reason, job.lease_expires_at) == (2, None, None)
     [released] = attempts(engine, mine.job_id)
@@ -52,19 +54,25 @@ def test_a_release_leaves_the_retry_budget_alone(
     assert released.retry_delay_seconds is None
     assert released.finished_at is not None
 
-    again = claim(engine, worker_id, mine.job_id)
+    again = claim(worker_engine, worker_id, mine.job_id)
     assert again is not None
     assert again.attempt == mine.attempt + 1
-    assert finish(engine, mine, Outcome("late")) is None  # the first worker is out
-    assert finish(engine, again, Outcome("ok")) == "completed"
+    assert finish(worker_engine, mine, Outcome("late")) is None  # the first worker is out
+    assert finish(worker_engine, again, Outcome("ok")) == "completed"
     assert job_row(engine, mine.job_id).failure_count == 2
 
 
 def test_a_released_job_waits_from_its_release(
-    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, mine: Claim
+    engine: Engine,
+    worker_engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    mine: Claim,
 ) -> None:
     [before] = add_jobs(engine, queue_id)
-    finish(engine, mine, RELEASED)
+    finish(worker_engine, mine, RELEASED)
     [after] = add_jobs(engine, queue_id)
     [released] = attempts(engine, mine.job_id)
     assert job_row(engine, mine.job_id).ready_at == released.finished_at
@@ -73,11 +81,13 @@ def test_a_released_job_waits_from_its_release(
     assert redis.zrange(ready.key(queue_id), 0, -1) == [
         job_id.encode() for job_id in (before, str(mine.job_id), after)
     ]
-    claim(engine, worker_id, mine.job_id)
+    claim(worker_engine, worker_id, mine.job_id)
     assert attempts(engine, mine.job_id)[1].ready_at == released.finished_at
 
 
-def test_a_release_after_the_lease_was_reaped_changes_nothing(engine: Engine, mine: Claim) -> None:
+def test_a_release_after_the_lease_was_reaped_changes_nothing(
+    engine: Engine, worker_engine: Engine, mine: Claim
+) -> None:
     with engine.begin() as connection:
         connection.execute(
             update(Job)
@@ -88,5 +98,5 @@ def test_a_release_after_the_lease_was_reaped_changes_nothing(engine: Engine, mi
         pass
     before = job_row(engine, mine.job_id), attempts(engine, mine.job_id)
     assert before[0].status == "failed"
-    assert finish(engine, mine, RELEASED) is None
+    assert finish(worker_engine, mine, RELEASED) is None
     assert (job_row(engine, mine.job_id), attempts(engine, mine.job_id)) == before

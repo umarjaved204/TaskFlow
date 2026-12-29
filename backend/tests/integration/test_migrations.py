@@ -1,11 +1,14 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 from taskflow.db.models import Base
+
+pytestmark = pytest.mark.usefixtures("as_owner")
 
 
 def table_names(url: str) -> set[str]:

@@ -42,6 +42,10 @@ class Stack:
             **os.environ,
             "COMPOSE_DISABLE_ENV_FILE": "1",  # so that .env does not change the results
             "POSTGRES_PASSWORD": self._password,
+            **{
+                f"POSTGRES_{role}_PASSWORD": secrets.token_hex(16)
+                for role in ("OWNER", "APP", "WORKER")
+            },
             "REDIS_PASSWORD": self._password,
         }
         self._queues = queues

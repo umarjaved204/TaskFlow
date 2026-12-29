@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -17,13 +18,14 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from redis import Redis
-from sqlalchemy import Engine, create_engine, insert, make_url, select, text
+from sqlalchemy import URL, Connection, Engine, create_engine, insert, make_url, select, text
 from sqlalchemy.orm import Session
 
 from taskflow.api.app import create_app
 from taskflow.config import Settings
-from taskflow.connections import connect_redis
+from taskflow.connections import connect_postgres, connect_redis
 from taskflow.db.models import Application, AuditRecord, Job, Queue, Worker
 from taskflow.domain.states import JobStatus
 from taskflow.observability.logs import JsonFormatter
@@ -33,19 +35,62 @@ from taskflow.services.applications import create_application
 
 @pytest.fixture(scope="session", autouse=True)
 def database_url() -> Iterator[str]:
-    """Point every integration test at a fresh, separate, migrated database."""
+    """Point every integration test at a fresh, separate, migrated database.
+
+    The code under test signs in as the API does. The URL returned is the superuser's, for preparing
+    tests and looking at results.
+    """
     main = make_url(Settings().database_url.get_secret_value())
     test = main.set(database=f"{main.database}_test")
     admin = create_engine(main, isolation_level="AUTOCOMMIT")
     with admin.connect() as connection:
         connection.execute(text(f'DROP DATABASE IF EXISTS "{test.database}" WITH (FORCE)'))
-        connection.execute(text(f'CREATE DATABASE "{test.database}"'))
+        connection.execute(text(f'CREATE DATABASE "{test.database}" OWNER taskflow_owner'))
+        urls = {
+            role: _add_login(connection, test, f"taskflow_{role}")
+            for role in ("owner", "app", "worker")
+        }
     admin.dispose()
-    url = test.render_as_string(hide_password=False)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("TASKFLOW_DATABASE_URL", url)
+        patch.setenv("OWNER_DATABASE_URL", urls["owner"])
+        patch.setenv("WORKER_DATABASE_URL", urls["worker"])
+        patch.setenv("TASKFLOW_DATABASE_URL", urls["owner"])
         command.upgrade(Config(Path(__file__).parents[2] / "alembic.ini"), "head")
-        yield url
+        patch.setenv("TASKFLOW_DATABASE_URL", urls["app"])
+        yield test.render_as_string(hide_password=False)
+
+
+def _add_login(connection: Connection, database: URL, role: str) -> str:
+    """Return a URL that has exactly the rights of this role. The tests do not know its password, so
+    they use a login of their own that always acts as the role."""
+    name, password = f"{role}_test", secrets.token_hex(16)
+    for statement in (
+        f"DROP ROLE IF EXISTS {name}",
+        f"CREATE ROLE {name} LOGIN PASSWORD '{password}' IN ROLE {role}",
+        f"ALTER ROLE {name} SET role = '{role}'",
+    ):
+        connection.execute(text(statement))
+    return database.set(username=name, password=password).render_as_string(hide_password=False)
+
+
+@pytest.fixture
+def as_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests that run migrations."""
+    monkeypatch.setenv("TASKFLOW_DATABASE_URL", os.environ["OWNER_DATABASE_URL"])
+
+
+@pytest.fixture
+def worker_settings() -> Settings:
+    """Sign in to Postgres as a worker does."""
+    return Settings(database_url=SecretStr(os.environ["WORKER_DATABASE_URL"]))
+
+
+@pytest.fixture
+def worker_engine(worker_settings: Settings) -> Iterator[Engine]:
+    """Has only the rights of a worker. Use it for everything that a worker does."""
+    engine = connect_postgres(worker_settings, pool_size=20)
+    yield engine
+    engine.dispose()
 
 
 @pytest.fixture(scope="session", autouse=True)

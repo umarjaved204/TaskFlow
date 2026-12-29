@@ -46,6 +46,7 @@ def dispatch_all(engine: Engine, redis: Redis) -> None:
 
 def test_eight_slots_run_each_job_once_although_every_id_comes_back(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
@@ -72,7 +73,7 @@ def test_eight_slots_run_each_job_once_although_every_id_comes_back(
     claimed: list[str] = []
 
     def run() -> None:
-        slot = idle_slot(engine, redis, worker_id)
+        slot = idle_slot(worker_engine, redis, worker_id)
         while pops.total() < 1000:
             job = slot.next_job([queue_id])
             if job is not None:
@@ -98,6 +99,7 @@ def test_eight_slots_run_each_job_once_although_every_id_comes_back(
 
 def test_a_busy_queue_cannot_starve_the_others(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     worker_id: UUID,
     new_queue: Callable[[], UUID],
@@ -108,7 +110,7 @@ def test_a_busy_queue_cannot_starve_the_others(
         owner = {job: queue for queue in queues for job in add_jobs(engine, queue, 1)}
         owner |= dict.fromkeys(add_jobs(engine, busy, 10), busy)
         dispatch_all(engine, redis)
-        slot = idle_slot(engine, redis, worker_id)
+        slot = idle_slot(worker_engine, redis, worker_id)
         claims = [slot.next_job(queues) for _ in range(len(owner))]
         served = [owner[str(job.claim.job_id)] for job in claims if job is not None]
         assert len(served) == len(owner)
@@ -117,6 +119,7 @@ def test_a_busy_queue_cannot_starve_the_others(
 
 def test_ten_jobs_get_through_beside_a_thousand(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     worker_id: UUID,
     new_queue: Callable[[], UUID],
@@ -126,13 +129,14 @@ def test_ten_jobs_get_through_beside_a_thousand(
     add_jobs(engine, large, 1000)
     ids = add_jobs(engine, small, 10)  # younger than all of those
     dispatch_all(engine, redis)
-    slot = idle_slot(engine, redis, worker_id)
+    slot = idle_slot(worker_engine, redis, worker_id)
     claims = [slot.next_job([large, small]) for _ in range(20)]
     assert ids <= {str(lease.claim.job_id) for lease in claims if lease is not None}
 
 
 def test_rotation_survives_queues_coming_and_going(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     worker_id: UUID,
     new_queue: Callable[[], UUID],
@@ -141,7 +145,7 @@ def test_rotation_survives_queues_coming_and_going(
     first, second, third = sorted(new_queue() for _ in range(3))
     [job_1], [job_2], [job_3] = (add_jobs(engine, queue) for queue in (first, second, third))
     dispatch_all(engine, redis)
-    slot = idle_slot(engine, redis, worker_id)
+    slot = idle_slot(worker_engine, redis, worker_id)
     # The queue it served last is gone from the second list, and a new one is there.
     served = [slot.next_job(queues) for queues in ([second], [first, third], [first, third])]
     assert [str(job.claim.job_id) for job in served if job is not None] == [job_2, job_3, job_1]
@@ -158,6 +162,7 @@ def set_paused(engine: Engine, queue_id: UUID, paused: bool) -> None:
 
 def test_a_job_refused_before_its_queued_mark_lands_runs_once_later(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
@@ -168,7 +173,7 @@ def test_a_job_refused_before_its_queued_mark_lands_runs_once_later(
     [job_id] = add_jobs(engine, queue_id)
     push = ready.push
     refused: list[object] = []
-    slot = idle_slot(engine, redis, worker_id)
+    slot = idle_slot(worker_engine, redis, worker_id)
     popper = Thread(target=lambda: refused.append(slot.next_job([queue_id])))
 
     def push_then_pause_and_pop(*args: Any) -> int:
@@ -202,7 +207,7 @@ def test_a_job_refused_before_its_queued_mark_lands_runs_once_later(
 
     set_paused(engine, queue_id, False)
     dispatch_all(engine, redis)
-    lease = idle_slot(engine, redis, worker_id).next_job([queue_id])
+    lease = idle_slot(worker_engine, redis, worker_id).next_job([queue_id])
     assert lease is not None
     assert str(lease.claim.job_id) == job_id
     assert job() == (JobStatus.RUNNING, 1)
@@ -211,6 +216,7 @@ def test_a_job_refused_before_its_queued_mark_lands_runs_once_later(
 
 def test_with_every_queue_skipped_the_slot_sleeps_and_leaves_redis_alone(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     worker_id: UUID,
     new_queue: Callable[[], UUID],
@@ -223,7 +229,7 @@ def test_with_every_queue_skipped_the_slot_sleeps_and_leaves_redis_alone(
     dispatch_all(engine, redis)
     for queue in queues:
         set_paused(engine, queue, True)
-    slot = idle_slot(engine, redis, worker_id)
+    slot = idle_slot(worker_engine, redis, worker_id)
     assert [slot.next_job(queues) for _ in queues] == [None, None]  # one refusal each
 
     def no_pop(*_: object) -> None:
@@ -249,6 +255,7 @@ def test_with_every_queue_skipped_the_slot_sleeps_and_leaves_redis_alone(
 @pytest.mark.parametrize("reason", ["paused", "full"])
 def test_a_queue_that_refuses_with_1000_ids_causes_no_hot_loop(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
@@ -260,7 +267,7 @@ def test_a_queue_that_refuses_with_1000_ids_causes_no_hot_loop(
     if reason == "paused":
         set_paused(engine, queue_id, True)
     else:
-        assert claim(engine, worker_id, UUID(add_jobs(engine, queue_id).pop())) is not None
+        assert claim(worker_engine, worker_id, UUID(add_jobs(engine, queue_id).pop())) is not None
         with engine.begin() as connection:  # the 1,000 were dispatched before there was a limit
             connection.execute(
                 update(Queue).where(Queue.id == queue_id).values(concurrency_limit=1)
@@ -270,7 +277,12 @@ def test_a_queue_that_refuses_with_1000_ids_causes_no_hot_loop(
 
     def run() -> None:
         slot = Slot(
-            engine, redis, worker_id, Child([], worker_id), Heartbeat(engine), skip_until=skip_until
+            worker_engine,
+            redis,
+            worker_id,
+            Child([], worker_id),
+            Heartbeat(worker_engine),
+            skip_until=skip_until,
         )
         while time.monotonic() < deadline:
             assert slot.next_job([queue_id]) is None
@@ -290,7 +302,12 @@ def test_a_queue_that_refuses_with_1000_ids_causes_no_hot_loop(
 
 
 def test_a_database_error_puts_the_id_back_in_its_place(
-    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine,
+    worker_engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
 ) -> None:
     add_jobs(engine, queue_id, 1)
     add_jobs(engine, queue_id, 1)
@@ -303,17 +320,18 @@ def test_a_database_error_puts_the_id_back_in_its_place(
     assert time.monotonic() - started >= slot_module.PAUSE_SECONDS
     assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before
 
-    assert idle_slot(engine, redis, worker_id).next_job([queue_id]) is not None
+    assert idle_slot(worker_engine, redis, worker_id).next_job([queue_id]) is not None
 
 
 def test_an_empty_queue_gives_nothing(
-    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID
+    engine: Engine, worker_engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID
 ) -> None:
-    assert idle_slot(engine, redis, worker_id).next_job([queue_id]) is None
+    assert idle_slot(worker_engine, redis, worker_id).next_job([queue_id]) is None
 
 
 def test_no_job_is_claimed_until_the_child_is_ready(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
@@ -330,7 +348,7 @@ def test_no_job_is_claimed_until_the_child_is_ready(
     child = Child(
         ["slow_import", "sample_handlers"], worker_id
     )  # takes 3 s, longer than the job may run
-    slot = Slot(engine, redis, worker_id, child, Heartbeat(engine))
+    slot = Slot(worker_engine, redis, worker_id, child, Heartbeat(worker_engine))
     try:
         assert slot.run_next([queue_id]) is None
         with engine.connect() as connection:
@@ -352,13 +370,23 @@ def test_no_job_is_claimed_until_the_child_is_ready(
 
 
 def test_an_id_popped_as_shutdown_begins_goes_back_to_redis(
-    engine: Engine, redis: Redis, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine,
+    worker_engine: Engine,
+    redis: Redis,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
 ) -> None:
     [job_id] = add_jobs(engine, queue_id)
     dispatch_all(engine, redis)
     before = redis.zrange(ready.key(queue_id), 0, -1, withscores=True)
     slot = Slot(
-        engine, redis, worker_id, Child([], worker_id), Heartbeat(engine), is_stopping=lambda: True
+        worker_engine,
+        redis,
+        worker_id,
+        Child([], worker_id),
+        Heartbeat(worker_engine),
+        is_stopping=lambda: True,
     )
     assert slot.next_job([queue_id]) is None
     assert redis.zrange(ready.key(queue_id), 0, -1, withscores=True) == before

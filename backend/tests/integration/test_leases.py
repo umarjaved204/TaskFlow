@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 from redis import Redis
-from sqlalchemy import Engine, create_engine, func, select, text, update
+from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from taskflow.broker import ready
@@ -49,20 +49,22 @@ def redis() -> Iterator[Redis]:
 
 
 @pytest.fixture
-def slot_engine(database_url: str) -> Iterator[Engine]:
+def slot_engine(worker_settings: Settings) -> Iterator[Engine]:
     """Has a single connection, so a test can take it."""
-    engine = create_engine(database_url, pool_size=1, max_overflow=0)
+    engine = connect_postgres(worker_settings, pool_size=1)
     yield engine
     engine.dispose()
 
 
 @pytest.fixture
-def slot(engine: Engine, slot_engine: Engine, redis: Redis, worker_id: UUID) -> Iterator[Slot]:
+def slot(
+    engine: Engine, worker_engine: Engine, slot_engine: Engine, redis: Redis, worker_id: UUID
+) -> Iterator[Slot]:
     """A slot with a child that is ready, and a running heartbeat."""
     child = Child(["sample_handlers"], worker_id)
     while not child.wait_until_ready():
         pass
-    heartbeat = Heartbeat(engine)
+    heartbeat = Heartbeat(worker_engine)
     thread = Thread(target=heartbeat.run, daemon=True)
     thread.start()
     yield Slot(slot_engine, redis, worker_id, child, heartbeat)
@@ -190,6 +192,7 @@ def test_a_cancel_request_stops_the_handler_and_the_slot_carries_on(
 
 def test_late_news_about_a_finished_job_does_not_stop_the_next_one(
     engine: Engine,
+    worker_engine: Engine,
     slot: Slot,
     queue_id: UUID,
     new_job: NewJob,
@@ -200,7 +203,7 @@ def test_late_news_about_a_finished_job_does_not_stop_the_next_one(
 
     def late_then_normal(engine: Engine, claims: Sequence[Claim]) -> dict[tuple[UUID, int], bool]:
         if told:
-            return renew(engine, claims)
+            return renew(worker_engine, claims)
         eventually(lambda: get(engine, second).status == "running")
         told.append(({c.job_id for c in claims}, get(engine, first).status))
         return {}
@@ -274,6 +277,7 @@ def unreachable(*_: object) -> Any:
 
 def test_an_outcome_is_recorded_once_postgres_is_back(
     engine: Engine,
+    worker_engine: Engine,
     slot: Slot,
     queue_id: UUID,
     new_job: NewJob,
@@ -283,7 +287,7 @@ def test_an_outcome_is_recorded_once_postgres_is_back(
 
     def fails_twice(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
         calls.append(1)
-        return finish(engine, claim, outcome) if len(calls) > 2 else unreachable()
+        return finish(worker_engine, claim, outcome) if len(calls) > 2 else unreachable()
 
     monkeypatch.setattr(slot_module, "finish", fails_twice)
     job_id = new_job("echo")
@@ -310,21 +314,23 @@ def test_recording_an_outcome_is_given_up_at_the_deadline(
 
 
 @pytest.fixture
-def supervisor(engine: Engine, redis: Redis) -> Iterator[tuple[Supervisor, Thread]]:
+def supervisor(
+    engine: Engine, redis: Redis, worker_settings: Settings
+) -> Iterator[tuple[Supervisor, Thread]]:
     """A whole worker in this process, with no jobs but this test's."""
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE applications, workers CASCADE"))
     redis.flushdb()
-    with running_supervisor(redis, shutdown_seconds=60) as running:
+    with running_supervisor(worker_settings, redis, shutdown_seconds=60) as running:
         yield running
 
 
 @contextmanager
 def running_supervisor(
-    redis: Redis, shutdown_seconds: float
+    settings: Settings, redis: Redis, shutdown_seconds: float
 ) -> Iterator[tuple[Supervisor, Thread]]:
     slots, heartbeat = (
-        connect_postgres(Settings(), pool_size=size, time_limits=True) for size in (3, 1)
+        connect_postgres(settings, pool_size=size, time_limits=True) for size in (3, 1)
     )
     supervisor = Supervisor(
         slots,
@@ -424,6 +430,7 @@ def test_stopping_lets_a_job_longer_than_its_lease_finish(
 def test_a_job_longer_than_the_shutdown_deadline_is_completed_by_another_worker(
     engine: Engine,
     redis: Redis,
+    worker_settings: Settings,
     supervisor: tuple[Supervisor, Thread],
     new_queue: Callable[[], UUID],
     add_jobs: AddJobs,
@@ -449,7 +456,7 @@ def test_a_job_longer_than_the_shutdown_deadline_is_completed_by_another_worker(
     assert (released.status, released.attempt, released.failure_count) == ("pending", 1, 0)
 
     dispatch_batch(engine, redis)
-    with running_supervisor(redis, shutdown_seconds=60):
+    with running_supervisor(worker_settings, redis, shutdown_seconds=60):
         eventually(lambda: get(engine, long).status == "completed")
     job = get(engine, long)
     assert (job.result, job.attempt, job.failure_count) == (2, 2, 0)
@@ -463,6 +470,7 @@ def test_a_job_longer_than_the_shutdown_deadline_is_completed_by_another_worker(
 
 def test_a_release_is_recorded_once_postgres_is_back(
     engine: Engine,
+    worker_engine: Engine,
     slot: Slot,
     queue_id: UUID,
     new_job: NewJob,
@@ -472,7 +480,7 @@ def test_a_release_is_recorded_once_postgres_is_back(
 
     def fails_twice(engine: Engine, claim: Claim, outcome: Outcome) -> JobStatus | None:
         calls.append(outcome)
-        return finish(engine, claim, outcome) if len(calls) > 2 else unreachable()
+        return finish(worker_engine, claim, outcome) if len(calls) > 2 else unreachable()
 
     monkeypatch.setattr(slot_module, "finish", fails_twice)
     slot._must_release = lambda: True

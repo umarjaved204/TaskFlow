@@ -4,6 +4,8 @@ They start, stop, kill and pause its workers, stop and restart Redis, and restar
 run a second one.
 """
 
+import hashlib
+import json
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -11,6 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -101,6 +104,44 @@ def busy_api(api: Client) -> Iterator[Client]:
     """For a test with hundreds of requests, which would use up the rate limit of the others."""
     with new_application() as client:
         yield client
+
+
+def test_our_containers_have_few_rights_and_never_the_superusers_password() -> None:
+    """Runs first, so that all of them are still there."""
+
+    def variables(service: str) -> dict[str, str]:
+        container = compose("ps", "--all", "--quiet", service).splitlines()[0]
+        lines = json.loads(docker("inspect", "--format", "{{json .Config.Env}}", container))
+        return dict(line.split("=", 1) for line in lines if "=" in line)
+
+    superuser = variables("postgres")["POSTGRES_PASSWORD"]
+    assert superuser
+    users = {}
+    for service in ("migrate", "api", "scheduler", "worker"):
+        container = compose("ps", "--all", "--quiet", service).splitlines()[0]
+        environment = variables(service)
+        assert superuser not in str(environment), service
+        users[service] = str(urlsplit(environment["TASKFLOW_DATABASE_URL"]).username)
+        host = json.loads(docker("inspect", "--format", "{{json .HostConfig}}", container))
+        assert host["CapDrop"] == ["ALL"]
+        assert host["SecurityOpt"] == ["no-new-privileges:true"]
+        assert host["PidsLimit"] == 512
+    assert users == {
+        **{"migrate": "taskflow_owner", "worker": "taskflow_worker"},
+        **{"api": "taskflow_app", "scheduler": "taskflow_app"},
+    }
+
+
+def test_postgres_does_not_log_the_rows_it_refuses() -> None:
+    # The value is worked out by Postgres, so that it is not in the logged statement.
+    secret = hashlib.md5(b"payload", usedforsecurity=False).hexdigest()
+    sql = "CREATE TEMP TABLE t (x text CHECK (x = '')); INSERT INTO t SELECT md5('payload')"
+    psql = ("exec", "-T", "postgres", "psql", "--username", "taskflow", "--command", sql)
+    with pytest.raises(AssertionError, match=secret):  # psql itself does see it
+        compose(*psql)
+    log = log_of(compose("ps", "--quiet", "postgres"))
+    assert 'new row for relation "t" violates check constraint' in log
+    assert secret not in log
 
 
 def create_queue(api: Client, name: str, **settings: object) -> None:

@@ -41,12 +41,14 @@ def no_workers(engine: Engine, redis: Redis) -> None:
 
 
 @pytest.fixture
-def supervisor(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Supervisor, Thread]]:
+def supervisor(
+    monkeypatch: pytest.MonkeyPatch, worker_settings: Settings
+) -> Iterator[tuple[Supervisor, Thread]]:
     """A whole worker with two slots in this process, that reports every 0.2 s."""
     monkeypatch.syspath_prepend(HANDLERS)
     monkeypatch.setattr(lease_module, "RENEW_SECONDS", 0.2)
     slots, heartbeat = (
-        connect_postgres(Settings(), pool_size=size, time_limits=True) for size in (3, 1)
+        connect_postgres(worker_settings, pool_size=size, time_limits=True) for size in (3, 1)
     )
     redis = connect_redis(Settings(), socket_timeout=ready.POP_SECONDS + 5)
     supervisor = Supervisor(
@@ -235,7 +237,7 @@ def test_a_killed_worker_is_dead_within_about_30_seconds(engine: Engine) -> None
     assert time.monotonic() - killed > 15
 
 
-def test_older_workers_are_dead_after_the_upgrade(engine: Engine) -> None:
+def test_older_workers_are_dead_after_the_upgrade(engine: Engine, as_owner: None) -> None:
     config = Config(Path(__file__).parents[2] / "alembic.ini")
     command.downgrade(config, "0024")
     with engine.begin() as connection:

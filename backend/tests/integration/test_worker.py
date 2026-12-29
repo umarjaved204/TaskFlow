@@ -54,6 +54,7 @@ def running_worker(path: Path, **settings: str) -> Iterator[tuple[subprocess.Pop
             env={
                 **os.environ,
                 "PYTHONPATH": os.pathsep.join([str(HANDLERS), os.environ.get("PYTHONPATH", "")]),
+                "TASKFLOW_DATABASE_URL": os.environ["WORKER_DATABASE_URL"],
                 "TASKFLOW_TASK_MODULES": "sample_handlers",
                 "TASKFLOW_WORKER_SLOTS": "2",
                 **settings,

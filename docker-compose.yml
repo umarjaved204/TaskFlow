@@ -9,16 +9,25 @@ x-backend: &backend
   # process 1, a container can also be stopped while it starts.
   init: true
   restart: unless-stopped
+  # Needs no rights of the machine. The limit also counts threads, and stops a runaway handler.
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  # The API and the scheduler share a database role. The migrations and the workers have their own.
+  # No service of ours may get POSTGRES_PASSWORD, the superuser's.
   environment: &backend-environment
-    TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/taskflow
+    TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow_app:${POSTGRES_APP_PASSWORD:?set it in .env}@postgres:5432/taskflow
     TASKFLOW_REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env}@redis:6379/0
     TASKFLOW_MAX_QUEUES_PER_APPLICATION: ${TASKFLOW_MAX_QUEUES_PER_APPLICATION:-20}
     TASKFLOW_MAX_SCHEDULES_PER_APPLICATION: ${TASKFLOW_MAX_SCHEDULES_PER_APPLICATION:-100}
+    TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION: ${TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION:-10000}
 
 services:
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
+    # The details of an error can repeat a whole row, payload included.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_USER: taskflow
       POSTGRES_DB: taskflow
@@ -46,12 +55,33 @@ services:
       timeout: 3s
       retries: 30
 
+  # Creates the database roles, or gives them their current passwords. Not our image: this is the only
+  # service besides Postgres itself that gets the superuser's password.
+  roles:
+    image: postgres:18-alpine
+    user: postgres
+    command: ["psql", "--host=postgres", "--username=taskflow", "--quiet", "--file=/roles.sql"]
+    restart: "no"  # it runs once
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set it in .env}
+      APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set it in .env}
+      WORKER_PASSWORD: ${POSTGRES_WORKER_PASSWORD:?set it in .env}
+    volumes: ["./backend/roles.sql:/roles.sql:ro"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   migrate:
     <<: *backend
     command: ["alembic", "upgrade", "head"]
     restart: "no"  # it runs once
+    environment:
+      <<: *backend-environment
+      TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow_owner:${POSTGRES_OWNER_PASSWORD:?set it in .env}@postgres:5432/taskflow
     depends_on:
-      postgres: { condition: service_healthy }
+      roles: { condition: service_completed_successfully }
 
   api:
     <<: *backend
@@ -87,6 +117,7 @@ services:
     command: ["python", "-m", "taskflow.worker"]
     environment:
       <<: *backend-environment
+      TASKFLOW_DATABASE_URL: postgresql+psycopg://taskflow_worker:${POSTGRES_WORKER_PASSWORD:?set it in .env}@postgres:5432/taskflow
       PYTHONPATH: /handlers
       TASKFLOW_TASK_MODULES: example_tasks
       TASKFLOW_WORKER_QUEUES: ${TASKFLOW_WORKER_QUEUES:-}

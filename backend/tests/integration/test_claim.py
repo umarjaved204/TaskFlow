@@ -27,10 +27,10 @@ def attempts(engine: Engine, job_id: UUID) -> list[Any]:
 
 
 def test_a_claim_sets_the_lease_and_records_the_attempt(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
-    assert claim(engine, worker_id, job_id) == Claim(job_id, 1, "t", {}, 60)
+    assert claim(worker_engine, worker_id, job_id) == Claim(job_id, 1, "t", {}, 60)
     with engine.connect() as connection:
         job = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
         now = connection.scalar(select(func.now()))
@@ -47,7 +47,12 @@ def test_a_claim_sets_the_lease_and_records_the_attempt(
     "status", [status for status in JobStatus if status not in ("pending", "queued")]
 )
 def test_a_job_that_is_not_waiting_cannot_be_claimed(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, status: JobStatus
+    engine: Engine,
+    worker_engine: Engine,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    status: JobStatus,
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with engine.begin() as connection:
@@ -56,14 +61,19 @@ def test_a_job_that_is_not_waiting_cannot_be_claimed(
             .where(Job.id == job_id)
             .values(status=status, finished_at=func.now() if status in FINISHED else None)
         )
-    assert claim(engine, worker_id, job_id) is None
-    assert claim(engine, worker_id, uuid4()) is None
+    assert claim(worker_engine, worker_id, job_id) is None
+    assert claim(worker_engine, worker_id, uuid4()) is None
     assert attempts(engine, job_id) == []
 
 
 @pytest.mark.parametrize("status", JobStatus)
 def test_a_paused_queue_refuses_claims_and_revives_nothing(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, status: JobStatus
+    engine: Engine,
+    worker_engine: Engine,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    status: JobStatus,
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with engine.begin() as connection:
@@ -75,7 +85,7 @@ def test_a_paused_queue_refuses_claims_and_revives_nothing(
         connection.execute(update(Queue).where(Queue.id == queue_id).values(paused_at=func.now()))
         before = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
     with pytest.raises(ClaimRefusedError):
-        claim(engine, worker_id, job_id)
+        claim(worker_engine, worker_id, job_id)
     with engine.connect() as connection:
         after = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
     # The place in the queue, the attempt number and the failure count stay as they were.
@@ -85,18 +95,18 @@ def test_a_paused_queue_refuses_claims_and_revives_nothing(
 
 
 def test_if_the_attempt_cannot_be_recorded_the_job_is_not_claimed(
-    engine: Engine, queue_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, add_jobs: AddJobs
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with pytest.raises(Exception, match="fk_job_attempts_worker_id"):
-        claim(engine, uuid4(), job_id)  # no such worker
+        claim(worker_engine, uuid4(), job_id)  # no such worker
     with engine.connect() as connection:
         job = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
     assert (job.status, job.attempt, job.lease_expires_at) == ("pending", 0, None)
 
 
 def test_two_claimers_with_the_same_id_get_one_claim(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
 ) -> None:
     for job in add_jobs(engine, queue_id, 20):
         job_id = UUID(job)
@@ -105,7 +115,7 @@ def test_two_claimers_with_the_same_id_get_one_claim(
 
         def run(job_id: UUID = job_id, together: Barrier = together) -> None:
             together.wait()
-            results.append(claim(engine, worker_id, job_id))  # noqa: B023
+            results.append(claim(worker_engine, worker_id, job_id))  # noqa: B023
 
         threads = [Thread(target=run) for _ in range(2)]
         for thread in threads:
@@ -119,6 +129,7 @@ def test_two_claimers_with_the_same_id_get_one_claim(
 
 def test_a_claim_during_dispatch_waits_and_then_succeeds(
     engine: Engine,
+    worker_engine: Engine,
     redis: Redis,
     queue_id: UUID,
     worker_id: UUID,
@@ -129,7 +140,7 @@ def test_a_claim_during_dispatch_waits_and_then_succeeds(
         pass
     job_id = UUID(add_jobs(engine, queue_id).pop())
     claims: list[Claim | None] = []
-    claimer = Thread(target=lambda: claims.append(claim(engine, worker_id, job_id)))
+    claimer = Thread(target=lambda: claims.append(claim(worker_engine, worker_id, job_id)))
     push = ready.push
 
     def push_then_let_a_worker_in(*args: Any) -> None:
@@ -154,10 +165,10 @@ def test_a_claim_during_dispatch_waits_and_then_succeeds(
 
 
 def test_waiting_for_the_lock_of_the_queue_is_not_running_time(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
-    claimer = Thread(target=claim, args=(engine, worker_id, job_id))
+    claimer = Thread(target=claim, args=(worker_engine, worker_id, job_id))
     with engine.begin() as holder:  # as another claim from the same queue would
         holder.execute(select(Queue.id).where(Queue.id == queue_id).with_for_update())
         claimer.start()
@@ -195,7 +206,7 @@ def wait_for_lock_waiters(engine: Engine, count: int) -> None:
 
 
 def test_two_claims_together_cannot_pass_a_limit_of_one(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
 ) -> None:
     set_limit(engine, queue_id, 1)
     ids = [UUID(job_id) for job_id in add_jobs(engine, queue_id, 2)]
@@ -205,7 +216,7 @@ def test_two_claims_together_cannot_pass_a_limit_of_one(
     def run(job_id: UUID) -> None:
         together.wait(10)
         try:
-            claim(engine, worker_id, job_id)
+            claim(worker_engine, worker_id, job_id)
             results.append("claimed")
         except ClaimRefusedError:
             results.append("refused")
@@ -228,14 +239,19 @@ def test_two_claims_together_cannot_pass_a_limit_of_one(
 
 @pytest.mark.parametrize("ending", ["success", "error", "release", "cancel", "lost worker"])
 def test_however_a_job_ends_it_frees_its_place(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs, ending: str
+    engine: Engine,
+    worker_engine: Engine,
+    queue_id: UUID,
+    worker_id: UUID,
+    add_jobs: AddJobs,
+    ending: str,
 ) -> None:
     set_limit(engine, queue_id, 1)
     first, second = (UUID(job_id) for job_id in add_jobs(engine, queue_id, 2))
-    mine = claim(engine, worker_id, first)
+    mine = claim(worker_engine, worker_id, first)
     assert mine is not None
     with pytest.raises(ClaimRefusedError):
-        claim(engine, worker_id, second)
+        claim(worker_engine, worker_id, second)
     this_job = update(Job).where(Job.id == first)
     if ending == "lost worker":
         with engine.begin() as connection:
@@ -246,16 +262,16 @@ def test_however_a_job_ends_it_frees_its_place(
             with engine.begin() as connection:
                 connection.execute(this_job.values(cancel_requested_at=func.now()))
         outcomes = {"success": Outcome("ok"), "error": Outcome(error_type="E")}
-        assert finish(engine, mine, outcomes.get(ending, RELEASED)) is not None
-    assert claim(engine, worker_id, second) is not None
+        assert finish(worker_engine, mine, outcomes.get(ending, RELEASED)) is not None
+    assert claim(worker_engine, worker_id, second) is not None
 
 
 def test_a_claim_does_not_hold_up_submissions(
-    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+    engine: Engine, worker_engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
 ) -> None:
     set_limit(engine, queue_id, 1)
     job_id = UUID(add_jobs(engine, queue_id).pop())
-    claimer = Thread(target=claim, args=(engine, worker_id, job_id))
+    claimer = Thread(target=claim, args=(worker_engine, worker_id, job_id))
     with engine.begin() as holder:  # stops the claim halfway, while it has the queue locked
         holder.execute(select(Job.id).where(Job.id == job_id).with_for_update())
         claimer.start()
