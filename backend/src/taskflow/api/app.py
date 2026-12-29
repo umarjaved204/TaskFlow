@@ -67,7 +67,13 @@ def create_app() -> FastAPI:
 
     # FastAPI's own docs pages run scripts from a CDN. The dashboard's build has a /docs of its own.
     app = FastAPI(
-        title="TaskFlow", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None
+        title="TaskFlow",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        # A redirect would go to whatever host the request names.
+        redirect_slashes=False,
     )
     app.state.settings = settings
     app.state.engine = engine

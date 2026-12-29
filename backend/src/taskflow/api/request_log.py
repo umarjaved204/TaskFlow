@@ -34,6 +34,7 @@ class RequestLogMiddleware:
                 status = message["status"]
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
+                headers["X-Content-Type-Options"] = "nosniff"
                 if scope["path"].startswith("/api/admin/"):
                     # Here, because this sees every answer, also errors and refused bodies.
                     headers["Cache-Control"] = "no-store"
