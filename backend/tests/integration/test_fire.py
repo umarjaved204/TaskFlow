@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, Queue, Schedule
 from taskflow.domain.cron import InvalidCronError
-from taskflow.domain.states import UNFINISHED, JobStatus
+from taskflow.domain.states import FINISHED, UNFINISHED, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.engine.fire import fire_batch
 from taskflow.services.applications import disable_application, enable_application
@@ -223,7 +223,11 @@ def test_whether_an_earlier_job_prevents_a_run(
     fire_all(engine)
     [first] = jobs_of(engine, schedule_id)
     with engine.begin() as connection:
-        connection.execute(update(Job).where(Job.id == first.id).values(status=status))
+        connection.execute(
+            update(Job)
+            .where(Job.id == first.id)
+            .values(status=status, finished_at=func.now() if status in FINISHED else None)
+        )
         connection.execute(
             update(Schedule).where(Schedule.id == schedule_id).values(next_run_at=func.now())
         )

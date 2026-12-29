@@ -4,6 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    CheckConstraint,
     Computed,
     DateTime,
     Double,
@@ -100,6 +101,10 @@ class Job(Base):
         ForeignKeyConstraint(
             ["queue_id", "application_id"], ["queues.id", "queues.application_id"]
         ),
+        CheckConstraint(
+            "(finished_at IS NOT NULL) = (status IN ('completed', 'failed', 'cancelled'))",
+            name="finished_at",
+        ),
         # For listing newest first, by application or by queue.
         Index(None, "application_id", "id"),
         Index(None, "queue_id", "id"),
@@ -128,6 +133,10 @@ class Job(Base):
             postgresql_where=text(
                 "status IN ('scheduled', 'pending', 'queued', 'running', 'retrying')"
             ),
+        ),
+        # For deleting the jobs that finished longest ago.
+        Index(
+            "ix_jobs_finished_at", "finished_at", postgresql_where=text("finished_at IS NOT NULL")
         ),
         # Makes sure that a key creates one job per application, however many requests race.
         Index(
@@ -176,6 +185,8 @@ class Job(Base):
     result: Mapped[Any | None] = mapped_column(JSONB)
     # A running job goes on until its worker sees this. It may still complete first.
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set exactly while the job is in a finished state.
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Both empty if the job was submitted without a key.
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     request_hash: Mapped[bytes | None] = mapped_column(LargeBinary)

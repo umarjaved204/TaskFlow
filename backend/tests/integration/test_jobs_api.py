@@ -5,11 +5,11 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, func, select, update
 
 from taskflow.db.models import Job
 from taskflow.domain.json_values import MAX_BYTES, MAX_DEPTH
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.engine.finish import Outcome, finish
 
@@ -199,7 +199,11 @@ def test_filters(engine: Engine, client: TestClient, app: Headers) -> None:
             (failed, JobStatus.FAILED),
             (elsewhere, JobStatus.FAILED),
         ):
-            connection.execute(update(Job).where(Job.id == UUID(job_id)).values(status=status))
+            connection.execute(
+                update(Job)
+                .where(Job.id == UUID(job_id))
+                .values(status=status, finished_at=func.now() if status in FINISHED else None)
+            )
 
     def ids(**params: str) -> list[str]:
         response = client.get(URL, headers=app, params=params)

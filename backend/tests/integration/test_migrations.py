@@ -125,8 +125,8 @@ def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
             connection.execute(
                 text(
                     "INSERT INTO jobs (application_id, queue_id, task, payload, status,"
-                    " timeout_seconds, max_retries, cancel_requested_at)"
-                    " SELECT application_id, id, 'cancelled', '1', 'cancelled', 60, 5, now()"
+                    " timeout_seconds, max_retries, cancel_requested_at, finished_at)"
+                    " SELECT application_id, id, 'cancelled', '1', 'cancelled', 60, 5, now(), now()"
                     " FROM queues"
                 )
             )
@@ -160,6 +160,74 @@ def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
         command.upgrade(config, "head")
         assert len(jobs("status")) == 10
         with engine.begin() as connection:
+            connection.execute(text("TRUNCATE applications, workers CASCADE"))
+    finally:
+        engine.dispose()
+
+
+def test_existing_jobs_get_the_time_they_finished(database_url: str) -> None:
+    config = Config(Path(__file__).parents[2] / "alembic.ini")
+    engine = create_engine(database_url)
+    # task: (status, current attempt, hours since its first and second attempt ended, hours since
+    # cancelling was requested, hours since it finished, or None if it has not)
+    jobs: dict[str, tuple[str, int, int | None, int | None, int | None, int | None]] = {
+        "completed": ("completed", 1, 5, None, None, 5),
+        "failed after two": ("failed", 2, 9, 4, None, 4),
+        "completed although cancelling": ("completed", 1, 5, None, 6, 5),
+        "completed just before cancelling": ("completed", 1, 5, None, 3, 5),
+        "cancelled before it ran": ("cancelled", 0, None, None, 7, 7),
+        "cancelled while running": ("cancelled", 1, 5, None, 6, 5),
+        "cancelled between attempts": ("cancelled", 1, 9, None, 2, 2),
+        "completed without a trace": ("completed", 0, None, None, None, 0),
+        "failed, attempt never ended": ("failed", 1, None, None, None, 0),
+        **{
+            status: (status, 1, 5, None, None, None)
+            for status in ("scheduled", "pending", "queued", "running", "retrying")
+        },
+    }
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("TRUNCATE applications, workers CASCADE"))
+        command.downgrade(config, "0026")
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO applications (name) VALUES ('a')"))
+            connection.execute(text("INSERT INTO workers (host, slots) VALUES ('h', 1)"))
+            connection.execute(
+                text(
+                    "INSERT INTO queues (application_id, name, default_timeout_seconds,"
+                    " max_retries, retry_initial_delay_seconds, retry_multiplier,"
+                    " retry_max_delay_seconds) SELECT id, 'q', 60, 5, 5, 2, 900 FROM applications"
+                )
+            )
+            for task, (status, attempt, first, second, cancel, _) in jobs.items():
+                connection.execute(
+                    text(
+                        "INSERT INTO jobs (application_id, queue_id, task, payload, status,"
+                        " timeout_seconds, max_retries, attempt, cancel_requested_at)"
+                        " SELECT application_id, id, :task, '1', :status, 60, 5, :attempt,"
+                        " now() - make_interval(hours => :cancel) FROM queues"
+                    ),
+                    {"task": task, "status": status, "attempt": attempt, "cancel": cancel},
+                )
+                for number, ended in enumerate((first, second)[:attempt], start=1):
+                    connection.execute(
+                        text(
+                            "INSERT INTO job_attempts (job_id, attempt, worker_id, ready_at,"
+                            " finished_at) SELECT j.id, :number, w.id, now(),"
+                            " now() - make_interval(hours => :ended)"
+                            " FROM jobs j, workers w WHERE j.task = :task"
+                        ),
+                        {"number": number, "ended": ended, "task": task},
+                    )
+        command.upgrade(config, "head")
+        with engine.begin() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT task, round(extract(epoch FROM now() - finished_at) / 3600)::int"
+                    " FROM jobs"
+                )
+            )
+            assert {row[0]: row[1] for row in rows} == {task: job[-1] for task, job in jobs.items()}
             connection.execute(text("TRUNCATE applications, workers CASCADE"))
     finally:
         engine.dispose()

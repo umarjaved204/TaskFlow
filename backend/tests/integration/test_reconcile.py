@@ -46,7 +46,7 @@ def queued(engine: Engine, redis: Redis, queue_id: UUID, add_jobs: AddJobs) -> C
         connection.execute(
             update(Job)
             .where(Job.status.in_([JobStatus.PENDING, JobStatus.QUEUED]))
-            .values(status=JobStatus.COMPLETED)
+            .values(status=JobStatus.COMPLETED, finished_at=func.now())
         )
 
     def add(count: int = 1, **values: object) -> set[str]:

@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
+from taskflow.domain.states import FINISHED
+
 type Audit = Callable[[dict[str, str]], list[tuple[str, str, Any]]]
 
 
@@ -23,8 +25,11 @@ def submit(client: TestClient, engine: Engine, app: dict[str, str], status: str)
     job_id: str = client.post("/api/v1/jobs", json=body, headers=app).json()["id"]
     with engine.begin() as connection:
         connection.execute(
-            text("UPDATE jobs SET status = :status WHERE id = :id"),
-            {"status": status, "id": job_id},
+            text(
+                "UPDATE jobs SET status = :status,"
+                " finished_at = CASE WHEN :finished THEN now() END WHERE id = :id"
+            ),
+            {"status": status, "finished": status in FINISHED, "id": job_id},
         )
     return job_id
 

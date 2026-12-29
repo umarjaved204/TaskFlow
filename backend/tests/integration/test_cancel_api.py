@@ -12,7 +12,7 @@ from sqlalchemy import Engine, func, select, update
 
 from taskflow.broker import ready
 from taskflow.db.models import Job
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.engine.claim import Claim, claim
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.finish import Outcome, finish
@@ -117,7 +117,7 @@ def test_a_job_that_is_over_cannot_be_cancelled(
     engine: Engine, client: TestClient, app: Headers, status: JobStatus
 ) -> None:
     job_id = submit(client, app)
-    change(engine, job_id, status=status)
+    change(engine, job_id, status=status, finished_at=func.now() if status in FINISHED else None)
     before = client.get(f"{URL}/{job_id}", headers=app).json()
     answer = cancel(client, app, job_id)
     assert answer.status_code == 409

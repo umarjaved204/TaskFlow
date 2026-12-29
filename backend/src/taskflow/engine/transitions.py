@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from sqlalchemy import Update, update
+from sqlalchemy import Update, func, update
 
 from taskflow.db.models import Job
-from taskflow.domain.states import JobStatus, sources
+from taskflow.domain.states import FINISHED, JobStatus, sources
 
 
 def transition(target: JobStatus) -> Update:
@@ -12,7 +12,11 @@ def transition(target: JobStatus) -> Update:
     Every status change starts from this. Add which jobs with .where(). If no row changes, another
     process moved the job first, and the caller must not act as if it had won.
     """
-    return update(Job).where(Job.status.in_(sources(target))).values(status=target)
+    return (
+        update(Job)
+        .where(Job.status.in_(sources(target)))
+        .values(status=target, finished_at=func.now() if target in FINISHED else None)
+    )
 
 
 def park(job_id: UUID) -> Update:

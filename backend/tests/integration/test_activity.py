@@ -11,7 +11,7 @@ from sqlalchemy import Engine, event, func, insert, text, update
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Job, JobAttempt, Worker
-from taskflow.domain.states import AttemptOutcome, JobStatus
+from taskflow.domain.states import FINISHED, AttemptOutcome, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.services.activity import Period, analytics, overview
 
@@ -117,7 +117,11 @@ def test_the_overview_counts_unfinished_jobs_and_the_last_hour(
     for count, status in enumerate(JobStatus, start=1):
         ids = [UUID(job_id) for job_id in add_jobs(engine, queue_id, count)]
         with engine.begin() as connection:
-            connection.execute(update(Job).where(Job.id.in_(ids)).values(status=status))
+            connection.execute(
+                update(Job)
+                .where(Job.id.in_(ids))
+                .values(status=status, finished_at=func.now() if status in FINISHED else None)
+            )
     add_attempt(5, "completed")  # each of these also adds a pending job
     add_attempt(59, "completed")
     add_attempt(59, "failed")
@@ -167,9 +171,10 @@ def test_the_queries_use_the_indexes(engine: Engine, queue_id: UUID, worker_id: 
         connection.execute(
             text(
                 "INSERT INTO jobs (application_id, queue_id, task, payload, status,"
-                " timeout_seconds, max_retries, attempt)"
+                " timeout_seconds, max_retries, attempt, finished_at)"
                 " SELECT application_id, id, 't', '{}',"
-                " CASE WHEN n % 100 = 0 THEN 'pending' ELSE 'completed' END, 60, 0, 1"
+                " CASE WHEN n % 100 = 0 THEN 'pending' ELSE 'completed' END, 60, 0, 1,"
+                " CASE WHEN n % 100 <> 0 THEN now() END"
                 " FROM queues, generate_series(1, 20000) n WHERE id = :queue"
             ),
             {"queue": queue_id},

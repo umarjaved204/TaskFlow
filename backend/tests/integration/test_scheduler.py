@@ -131,7 +131,9 @@ def test_due_retries_do_not_wait_until_all_lost_jobs_are_taken_back(
         process.wait(10)
     with engine.begin() as connection:  # leave no lost jobs to the other tests
         connection.execute(
-            update(Job).where(Job.queue_id == queue_id).values(status=JobStatus.COMPLETED)
+            update(Job)
+            .where(Job.queue_id == queue_id)
+            .values(status=JobStatus.COMPLETED, finished_at=func.now())
         )
 
 

@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, func, select, update
 
 from taskflow.db.models import Job, JobAttempt
 from taskflow.domain.states import JobStatus
@@ -51,8 +51,8 @@ def test_an_error_fails_the_job(engine: Engine, mine: Claim) -> None:
     [
         {"attempt": 2},  # another worker has claimed it since
         {"status": JobStatus.QUEUED},
-        {"status": JobStatus.COMPLETED},
-        {"status": JobStatus.FAILED},
+        {"status": JobStatus.COMPLETED, "finished_at": func.now()},
+        {"status": JobStatus.FAILED, "finished_at": func.now()},
     ],
     ids=str,
 )

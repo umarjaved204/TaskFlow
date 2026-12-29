@@ -11,7 +11,7 @@ from sqlalchemy import Engine, func, select, text, update
 
 from taskflow.broker import ready
 from taskflow.db.models import Job, JobAttempt, Queue
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.engine.claim import LEASE, Claim, ClaimRefusedError, claim
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.finish import RELEASED, Outcome, finish
@@ -51,7 +51,11 @@ def test_a_job_that_is_not_waiting_cannot_be_claimed(
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with engine.begin() as connection:
-        connection.execute(update(Job).where(Job.id == job_id).values(status=status))
+        connection.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(status=status, finished_at=func.now() if status in FINISHED else None)
+        )
     assert claim(engine, worker_id, job_id) is None
     assert claim(engine, worker_id, uuid4()) is None
     assert attempts(engine, job_id) == []
@@ -63,7 +67,11 @@ def test_a_paused_queue_refuses_claims_and_revives_nothing(
 ) -> None:
     job_id = UUID(add_jobs(engine, queue_id).pop())
     with engine.begin() as connection:
-        connection.execute(update(Job).where(Job.id == job_id).values(status=status))
+        connection.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(status=status, finished_at=func.now() if status in FINISHED else None)
+        )
         connection.execute(update(Queue).where(Queue.id == queue_id).values(paused_at=func.now()))
         before = connection.execute(select(Job.__table__).where(Job.id == job_id)).one()
     with pytest.raises(ClaimRefusedError):

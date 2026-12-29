@@ -2,12 +2,12 @@ from collections.abc import Iterator
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from taskflow.db.models import Application, Job, Queue
-from taskflow.domain.states import TRANSITIONS, JobStatus
+from taskflow.domain.states import FINISHED, TRANSITIONS, JobStatus
 from taskflow.engine.transitions import transition
 
 
@@ -43,6 +43,7 @@ def new_job(session: Session, queue: Queue, status: JobStatus = JobStatus.PENDIN
         task="t",
         payload={"n": 1},
         status=status,
+        finished_at=func.now() if status in FINISHED else None,
         timeout_seconds=60,
         max_retries=0,
     )
@@ -74,6 +75,19 @@ def test_postgres_refuses_an_unknown_status(session: Session) -> None:
     job_id = new_job(session, new_queue(session))
     with pytest.raises(IntegrityError, match="ck_jobs_status"):
         session.execute(text("UPDATE jobs SET status = 'paused' WHERE id = :id"), {"id": job_id})
+
+
+@pytest.mark.parametrize("status", JobStatus)
+def test_a_job_has_a_finish_time_exactly_when_it_is_finished(
+    session: Session, status: JobStatus
+) -> None:
+    job_id = new_job(session, new_queue(session), status)
+    wrong = "NULL" if status in FINISHED else "now()"
+    with pytest.raises(IntegrityError, match="ck_jobs_finished_at"):
+        session.execute(
+            text(f"UPDATE jobs SET finished_at = {wrong} WHERE id = :id"),  # noqa: S608
+            {"id": job_id},
+        )
 
 
 def test_a_job_cannot_use_another_applications_queue(session: Session) -> None:

@@ -7,12 +7,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text, update
+from sqlalchemy import Engine, func, text, update
 
 from taskflow.api.app import create_app
 from taskflow.db.models import Job
 from taskflow.domain.passwords import PasswordHash
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.services import activity
 
 PASSWORD = "correct horse battery"  # noqa: S105
@@ -140,7 +140,11 @@ def test_queues_count_the_jobs_that_wait_and_run(
         body = {"queue": "q", "task": "t"}
         job = admin.post("/api/v1/jobs", json=body, headers=headers).json()["id"]
         with engine.begin() as connection:
-            connection.execute(update(Job).where(Job.id == job).values(status=status))
+            connection.execute(
+                update(Job)
+                .where(Job.id == job)
+                .values(status=status, finished_at=func.now() if status in FINISHED else None)
+            )
     found = admin.get(f"{url}/queues").json()["items"]
     assert [(queue["name"], queue["waiting"], queue["running"]) for queue in found] == [
         ("empty", 0, 0),
@@ -158,7 +162,11 @@ def test_each_action_works_and_is_recorded_once_as_the_admin(
 
     def job_is(status: str) -> None:
         with engine.begin() as connection:
-            connection.execute(update(Job).where(Job.id == job).values(status=status))
+            connection.execute(
+                update(Job)
+                .where(Job.id == job)
+                .values(status=status, finished_at=func.now() if status in FINISHED else None)
+            )
 
     steps: list[tuple[str, str, Any, int, str]] = [
         ("patch", "/queues/{name}", {"max_retries": 1}, 200, "queue.update"),

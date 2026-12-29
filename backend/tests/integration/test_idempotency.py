@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Engine, select, text, update
+from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
 from taskflow.api.v1.jobs import JobSubmit, _hash
@@ -48,7 +48,7 @@ def test_a_repeat_returns_the_original_job_in_its_current_state(
         connection.execute(
             update(Job)
             .where(Job.id == UUID(first.json()["id"]))
-            .values(status=JobStatus.COMPLETED, result="done")
+            .values(status=JobStatus.COMPLETED, finished_at=func.now(), result="done")
         )
     repeat = submit(client, app, "k", payload=[1])
     assert repeat.status_code == 200

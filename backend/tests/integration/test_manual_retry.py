@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Barrier
 from typing import Any
 from uuid import UUID, uuid4
@@ -8,11 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from redis import Redis
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, func, select, update
 
 from taskflow.broker import ready
 from taskflow.db.models import Job, JobAttempt
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.engine.claim import claim
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.finish import Outcome, finish
@@ -78,6 +79,34 @@ def test_a_retried_job_gets_all_its_retries_again_and_keeps_its_history(
     items = get(client, app, job_id, "/attempts")["items"]
     assert [item["attempt"] for item in items] == [1, 2, 3, 4]
     assert items[:2] == history
+
+
+def test_the_finish_time_is_that_of_the_last_ending(
+    engine: Engine, client: TestClient, app: Headers, worker_id: UUID
+) -> None:
+    job_id = submit(client, app)
+
+    def times() -> list[datetime | None]:
+        """When the job finished, then when each attempt did."""
+        with engine.connect() as connection:
+            return [
+                connection.scalar(select(Job.finished_at).where(Job.id == job_id)),
+                *connection.scalars(
+                    select(JobAttempt.finished_at)
+                    .where(JobAttempt.job_id == job_id)
+                    .order_by(JobAttempt.attempt)
+                ),
+            ]
+
+    assert times() == [None]
+    attempt(engine, worker_id, job_id, ERROR)
+    job, first = times()
+    assert job == first is not None
+    retry(client, app, job_id)
+    assert times() == [None, first]
+    attempt(engine, worker_id, job_id, Outcome("ok"))
+    job, _, second = times()
+    assert job == second != first
 
 
 def test_a_permanent_failure_can_be_retried_by_hand(
@@ -148,7 +177,11 @@ def test_only_a_failed_job_can_be_retried(
 ) -> None:
     job_id = submit(client, app)
     with engine.begin() as connection:
-        connection.execute(update(Job).where(Job.id == job_id).values(status=status))
+        connection.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(status=status, finished_at=func.now() if status in FINISHED else None)
+        )
     answer = retry(client, app, job_id)
     assert answer.status_code == 409
     assert answer.json()["error"]["code"] == "conflict"

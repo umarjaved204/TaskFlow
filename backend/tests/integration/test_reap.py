@@ -64,7 +64,9 @@ def new_claims(engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJob
     """A function that adds running jobs with one retry each. No other job is running."""
     with engine.begin() as connection:
         connection.execute(
-            update(Job).where(Job.status == JobStatus.RUNNING).values(status=JobStatus.COMPLETED)
+            update(Job)
+            .where(Job.status == JobStatus.RUNNING)
+            .values(status=JobStatus.COMPLETED, finished_at=func.now())
         )
 
     def new(count: int) -> list[Claim]:
