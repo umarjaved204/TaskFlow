@@ -297,22 +297,30 @@ def every_minute(api: Client) -> Iterator[datetime]:
         scale("scheduler", 1)
 
 
-def test_three_workers_respect_a_limit_of_two(api: Client, every_minute: datetime) -> None:
-    start_workers(3)
-    create_queue(api, "two", concurrency_limit=2)
-    ids = [submit(api, "sleep", {"seconds": 1}, queue="two") for _ in range(12)]
-    jobs = [wait_for(api, job_id, "completed", "failed") for job_id in ids]
+def test_three_workers_respect_a_limit_of_five(busy_api: Client, every_minute: datetime) -> None:
+    workers = start_workers(3)
+
+    def all_run_jobs() -> bool:
+        ids = [submit(busy_api, "sleep", {"seconds": 1}) for _ in range(12)]
+        return {
+            wait_for(busy_api, job_id, "completed")["result"]["ran_on"] for job_id in ids
+        } == workers
+
+    eventually(all_run_jobs)  # a new worker can need many seconds to get its slots ready
+    # A worker has 4 slots, so it takes at least two of them to reach the limit.
+    create_queue(busy_api, "five", concurrency_limit=5)
+    ids = [submit(busy_api, "sleep", {"seconds": 1}, queue="five") for _ in range(20)]
+    jobs = [wait_for(busy_api, job_id, "completed", "failed") for job_id in ids]
     assert {job["status"] for job in jobs} == {"completed"}
-    assert len({job["result"]["ran_on"] for job in jobs}) > 1  # not just one worker's doing
     events = []
     for job_id in ids:
-        [attempt] = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        [attempt] = busy_api.get(f"/jobs/{job_id}/attempts").json()["items"]
         events += [(attempt["started_at"], 1), (attempt["finished_at"], -1)]
     running = most = 0
     for _, change in sorted(events, key=lambda event: datetime.fromisoformat(event[0])):
         running += change
         most = max(most, running)
-    assert most == 2
+    assert most == 5
 
 
 def test_a_queue_is_paused_with_jobs_waiting_and_resumed(busy_api: Client) -> None:
