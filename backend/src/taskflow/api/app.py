@@ -1,8 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from functools import partial
-from threading import Thread
+from threading import Event, Thread
 
 from anyio import to_thread
 from fastapi import Depends, FastAPI
@@ -14,6 +13,7 @@ from taskflow.api.admin.auth import require_admin
 from taskflow.api.body_limit import BodyLimitMiddleware
 from taskflow.api.request_log import RequestLogMiddleware
 from taskflow.api.v1 import jobs, queues, schedules
+from taskflow.broker.outage import RedisOutage
 from taskflow.config import Settings
 from taskflow.connections import connect_postgres, connect_redis
 from taskflow.domain.passwords import PasswordHash
@@ -39,7 +39,17 @@ def create_app() -> FastAPI:
     settings = Settings()
     engine = connect_postgres(settings, pool_size=settings.api_threads + 1)  # 1 for the dispatcher
     redis = connect_redis(settings)
-    dispatcher = Loop({"Dispatch": partial(dispatch_batch, engine, redis)})
+    outage = RedisOutage()
+    stopping = Event()
+
+    def dispatch() -> int:
+        while pause := outage.pause():
+            if stopping.wait(pause):
+                return 0
+        with outage.watch():
+            return dispatch_batch(engine, redis)
+
+    dispatcher = Loop({"Dispatch": dispatch})
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -50,6 +60,7 @@ def create_app() -> FastAPI:
         thread.start()
         yield
         dispatcher.stop()
+        stopping.set()
         await to_thread.run_sync(thread.join, 5)
         redis.close()
         engine.dispose()
@@ -61,6 +72,7 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.redis = redis
+    app.state.outage = outage
     app.state.dispatcher = dispatcher
     app.state.admin_password = _admin_password(settings)
     app.state.admin_origins = {o.strip() for o in settings.dashboard_origins.split(",")}
