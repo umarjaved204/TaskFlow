@@ -15,15 +15,19 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
       - name: Create .env with throwaway passwords
         working-directory: .
-        run: sed "s/_PASSWORD=$/_PASSWORD=$(openssl rand -hex 16)/" .env.example > .env
+        run: |
+          while read -r line; do
+            case $line in *_PASSWORD=) line=$line$(openssl rand -hex 16) ;; esac
+            echo "$line"
+          done < .env.example > .env
       - name: Start the stack and wait until it is healthy
         run: docker compose up --build --detach --wait
       - run: uv run pytest
@@ -38,8 +42,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
       - run: npm ci
@@ -54,15 +58,19 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Create .env with throwaway passwords
         working-directory: .
-        run: sed "s/_PASSWORD=$/_PASSWORD=$(openssl rand -hex 16)/" .env.example > .env
+        run: |
+          while read -r line; do
+            case $line in *_PASSWORD=) line=$line$(openssl rand -hex 16) ;; esac
+            echo "$line"
+          done < .env.example > .env
       - name: Set a throwaway admin password
         working-directory: .
         run: |
@@ -76,3 +84,19 @@ jobs:
       - run: npm run test:browser
       - if: failure()
         run: docker compose logs
+
+  # Apart from the tests, because a new entry in a public list can fail it without any change here.
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv audit --locked
+        working-directory: backend
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - run: npm audit
+        if: always()  # also if the first list has a finding
+        working-directory: frontend
