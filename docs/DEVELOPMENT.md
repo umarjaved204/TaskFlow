@@ -60,6 +60,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
 | `TASKFLOW_DASHBOARD_DIR` | API | The folder of the built dashboard. The image sets it. Without it, the API serves no dashboard |
 | `TASKFLOW_TRUSTED_PROXIES` | API | Addresses of proxies whose `X-Forwarded-For` header to believe, separated by commas. Default: none |
+| `TASKFLOW_JOB_RETENTION_DAYS` | Scheduler | How long to keep finished jobs, default 30. At least 7, or 0 to delete [no old records](#deleting-old-records) of any kind |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
@@ -107,6 +108,7 @@ The `audit_log` table records who changed what: applications, API keys, queues a
 - `record(...)` in `taskflow/services/audit.py` adds the record in the transaction that makes the change, so there is never one without the other.
 - A request that is refused, or that changes nothing, such as pausing a paused queue, leaves no record. A `PATCH` that sends a value the queue already has does leave one.
 - Records from before Stage 5 have no `application_id` and no `settings`.
+- Records are [deleted](#deleting-old-records) after a year.
 - Any new route that changes something needs a record. A test compares the app's routes with a list and fails until the new one is added.
 
 ## Admin sign-in
@@ -242,9 +244,33 @@ Compose applies migrations before the API starts. To work on them, from `backend
 
 A test runs every migration up, down and up again, and fails if the models and migrations differ.
 
+### Upgrading to 0027 and 0028
+
+Migration `0027` gives every finished job a finish time. Soon after the upgrade, the scheduler deletes the jobs that finished more than 30 days ago. To keep more, set `TASKFLOW_JOB_RETENTION_DAYS` in `.env` first.
+
+1. Stop everything that uses the database. An older worker cannot finish a job after the migration, because Postgres refuses a finished job without a finish time.
+
+   ```sh
+   docker compose stop api scheduler worker
+   ```
+
+2. Back up the database, outside the repository. The file contains all payloads and results.
+
+   ```sh
+   docker compose exec postgres pg_dump -U taskflow -Fc -f /tmp/taskflow.dump taskflow
+   docker compose cp postgres:/tmp/taskflow.dump ../taskflow-before-0027.dump
+   docker compose exec postgres rm /tmp/taskflow.dump
+   ```
+
+3. Start the new version: `docker compose up --build --detach --wait`. The migration takes about a minute for each million finished jobs, and needs free disk space for a second copy of the `jobs` table.
+
+Undoing the migrations brings back no deleted jobs. Only the backup does.
+
 ## Job states
 
 The allowed changes are listed once, in `taskflow/domain/states.py`. Every status change starts from `transition(...)` in `taskflow/engine/transitions.py`, which only updates jobs in an allowed state. If it changes no row, another process got there first.
+
+`transition(...)` also sets `finished_at` when a job becomes `completed`, `failed` or `cancelled`, and clears it when a failed job is retried by hand. Postgres refuses a job whose state and finish time do not fit together, so a test that sets a state directly must set both.
 
 A new state also needs a migration, because Postgres checks the list too.
 
@@ -260,9 +286,10 @@ A client that gets no answer to a submission cannot tell whether the job was cre
 
 - A key is 1 to 255 printable ASCII characters. Use a new random one, such as a UUID, for each job you want. Keys belong to an application, so two applications can use the same one.
 - A key lasts as long as its job, even if the job failed. To run failed work again as a new job, use a new key.
+- Once the job has been [deleted](#deleting-old-records), 30 days after it finished by default, the same key creates a new job.
 - A request that was refused, for example because its queue does not exist, does not use up its key.
 - Bodies are compared by a SHA-256 hash that ignores the order of object keys and leaves out fields at their default. A new optional field with a default therefore does not affect old keys, but changing an existing default would. `1` and `1.0` count as different.
-- A unique index settles races. A request that meets another one with the same key waits until that one commits or rolls back.
+- A unique index settles races. A request that meets another one with the same key waits until that one commits or rolls back. If the original job is being deleted at that moment, the request creates a new one.
 - This prevents duplicate jobs, not duplicate runs: a job can still [run more than once](#handlers).
 
 ## Dispatch
@@ -463,7 +490,7 @@ Each worker's row in `workers` holds its number of slots, a sign of life (`last_
 - The thread that renews leases also reports every 10 s, with or without jobs. It reports after renewing, and a report that fails is only logged, so leases are still renewed.
 - `dead` means silent, not certainly gone. A worker that was frozen or cut off is `active` again after its next report.
 - Busy slots are the worker's running jobs whose latest attempt is its own and whose lease has not expired. A job it has lost is not counted. The admin API lists these jobs too.
-- `list_workers(...)` leaves out workers that were last seen more than 24 hours ago. Their rows stay in the table.
+- `list_workers(...)` leaves out workers that were last seen more than 24 hours ago. Those without attempts are [deleted](#deleting-old-records), and one that stopped normally can disappear sooner.
 - If Postgres is unreachable at the very end of a shutdown, the worker shows as `dead` instead of `stopped`.
 - Workers from before migration `0025` show as `dead` with 0 slots, even if they stopped normally.
 
@@ -522,6 +549,27 @@ A job that is [retried by hand](#failed-jobs) keeps its `job_id` too. A new subm
 - `GET /api/v1/jobs/{id}/attempts` lists every attempt, oldest first, with its times, outcome, error and the wait before the next one.
 - Jobs show `failure_count`, `max_retries` and, once failed, a `failure_reason`: `retries_exhausted` or `non_retryable`.
 - The job list leaves out payloads, results and errors.
+
+## Deleting old records
+
+The scheduler deletes old records when it starts, and every hour after that (`taskflow/services/retention.py`). It has a thread of its own for this, so retries, recovery and dispatch do not wait.
+
+| What | Deleted |
+|---|---|
+| Finished jobs, with their payload, result and attempts | `TASKFLOW_JOB_RETENTION_DAYS` after `finished_at`, 30 by default |
+| Workers without attempts | Once they have stopped, or been silent for 24 hours |
+| Admin sessions | Once they have expired |
+| Sign-in counters | Once their 15 minutes are over |
+| Audit records | After 365 days |
+
+- With `TASKFLOW_JOB_RETENTION_DAYS=0`, none of this is deleted. Signing in still clears expired sessions and counters.
+- `completed`, `failed` and `cancelled` jobs are treated alike. An unfinished job is never deleted, however old it is.
+- Jobs go 1,000 at a time, the oldest first, each batch in a transaction of its own. Locked rows are passed over, so several schedulers do not wait for each other.
+- If a retry by hand and the deletion meet, the first one wins: either the job runs, or the retry gets `404`.
+- A worker with attempts stays until the last of them is deleted with its job.
+- A worker that was only cut off for a day may have been deleted. It adds itself again, with the same ID, at its next heartbeat, within about 10 s. Until then its claims fail and the jobs go back to the queue.
+- A deletion that fails is logged as `Deleting old jobs failed` and tried again an hour later. It does not stop the others.
+- Postgres reuses the space of deleted rows, but does not give it back to the disk.
 
 ## Errors
 
