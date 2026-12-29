@@ -73,7 +73,9 @@ if __name__ == "__main__":
     Loop(
         {
             # These two first, so that their jobs are dispatched in the same sweep.
-            "Firing schedules": partial(fire_batch, engine),
+            "Firing schedules": partial(
+                fire_batch, engine, settings.max_unfinished_jobs_per_application
+            ),
             "Promoting due jobs": partial(promote_batch, engine),
             "Dispatch": partial(dispatch_batch, engine, redis),
         },

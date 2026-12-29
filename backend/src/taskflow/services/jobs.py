@@ -9,10 +9,15 @@ from sqlalchemy.orm import Session
 from taskflow.db.models import Job, JobAttempt, Queue, Schedule
 from taskflow.domain.json_values import check_size
 from taskflow.domain.states import JobStatus
-from taskflow.engine.submit import insert_job
+from taskflow.engine.submit import insert_job, is_full
 from taskflow.engine.transitions import transition
 from taskflow.services import audit
-from taskflow.services.errors import ConflictError, IdempotencyKeyReusedError, NotFoundError
+from taskflow.services.errors import (
+    ConflictError,
+    IdempotencyKeyReusedError,
+    JobLimitError,
+    NotFoundError,
+)
 from taskflow.services.queues import get_queue
 
 type JobRow = Row[*tuple[Any, ...]]
@@ -48,14 +53,25 @@ def submit_job(
     run_at: datetime | None = None,
     idempotency_key: str | None = None,
     request_hash: bytes | None = None,
+    max_unfinished: int = 0,
 ) -> tuple[JobRow, bool]:
     """Store a job, or find the one its key already created. Also returns whether it is new.
 
     A run_at that has passed means now. The payload must already have passed check_json. A key
-    needs the hash of its request.
+    needs the hash of its request. Refused if the application has max_unfinished jobs, unless that
+    is 0 or the job already exists.
     """
     check_size(payload)
     target = get_queue(session, application_id, queue)
+    # Before the insert, so that a refused payload never reaches the disk.
+    if is_full(session, application_id, max_unfinished):
+        original = _find_original(session, application_id, idempotency_key, request_hash)
+        if original is None:
+            raise JobLimitError(
+                f"An application can have at most {max_unfinished} unfinished job(s). "
+                "Try again once some have finished."
+            )
+        return original, False
     while True:
         new = insert_job(
             session,
@@ -83,21 +99,32 @@ def submit_job(
             return new, True
 
         # If the original is deleted before it has been read, its key is free again.
-        original = session.execute(
-            select(Job.id, Job.request_hash).where(
-                Job.application_id == application_id, Job.idempotency_key == idempotency_key
-            )
-        ).one_or_none()
-        if original is None:
-            continue
-        if original.request_hash != request_hash:
-            raise IdempotencyKeyReusedError(
-                "This idempotency key was already used for a different request."
-            )
-        try:
-            return get_job(session, application_id, original.id), False
-        except NotFoundError:
-            continue
+        original = _find_original(session, application_id, idempotency_key, request_hash)
+        if original is not None:
+            return original, False
+
+
+def _find_original(
+    session: Session, application_id: UUID, idempotency_key: str | None, request_hash: bytes | None
+) -> JobRow | None:
+    """Return the job that this key created, or None if there is none (any more)."""
+    if idempotency_key is None:
+        return None
+    original = session.execute(
+        select(Job.id, Job.request_hash).where(
+            Job.application_id == application_id, Job.idempotency_key == idempotency_key
+        )
+    ).one_or_none()
+    if original is None:
+        return None
+    if original.request_hash != request_hash:
+        raise IdempotencyKeyReusedError(
+            "This idempotency key was already used for a different request."
+        )
+    try:
+        return get_job(session, application_id, original.id)
+    except NotFoundError:
+        return None
 
 
 def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:

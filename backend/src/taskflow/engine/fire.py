@@ -7,13 +7,15 @@ from sqlalchemy.orm import Session
 from taskflow.db.models import Application, Job, Queue, Schedule
 from taskflow.domain.cron import next_run
 from taskflow.domain.states import UNFINISHED, Overlap
-from taskflow.engine.submit import insert_job
+from taskflow.engine.submit import insert_job, is_full
 
 logger = logging.getLogger(__name__)
 
 
-def fire_batch(engine: Engine) -> int:
+def fire_batch(engine: Engine, max_unfinished: int = 0) -> int:
     """Handle every schedule that is due, and return how many there were.
+
+    max_unfinished is the limit of each application's unfinished jobs, 0 for none.
 
     Those of disabled applications stay due. Once enabled, each fires once.
 
@@ -31,7 +33,7 @@ def fire_batch(engine: Engine) -> int:
         with engine.connect() as connection:  # if this fails, Postgres is away, so give up
             try:
                 with Session(connection) as session, session.begin():
-                    fired += _fire(session, schedule_id)
+                    fired += _fire(session, schedule_id, max_unfinished)
             except Exception as error:
                 error.add_note(f"Schedule {schedule_id}")
                 failure = failure or error
@@ -40,10 +42,11 @@ def fire_batch(engine: Engine) -> int:
     return fired
 
 
-def _fire(session: Session, schedule_id: UUID) -> bool:
+def _fire(session: Session, schedule_id: UUID, max_unfinished: int) -> bool:
     """Create the job for the run that is due and set the next time, both or neither.
 
-    The run is skipped if an earlier job is unfinished, unless the schedule allows that.
+    The run is skipped if an earlier job is unfinished, unless the schedule allows that, and if the
+    application has too many unfinished jobs.
     """
     schedule = session.scalar(
         select(Schedule)
@@ -52,10 +55,13 @@ def _fire(session: Session, schedule_id: UUID) -> bool:
     )
     if schedule is None:
         return False
+    fields = {"schedule_id": schedule.id, "scheduled_for": schedule.next_run_at}
     unfinished = select(exists().where(Job.schedule_id == schedule.id, Job.status.in_(UNFINISHED)))
     if schedule.overlap is Overlap.SKIP and session.scalar(unfinished):
-        fields = {"schedule_id": schedule.id, "scheduled_for": schedule.next_run_at}
         logger.info("Skipped a run: an earlier job is unfinished", extra={"fields": fields})
+    elif is_full(session, schedule.application_id, max_unfinished):
+        message = "Skipped a run: the application has too many unfinished jobs"
+        logger.warning(message, extra={"fields": fields})
     else:
         # No run_at: a late run must not get an old ready_at, or it would jump the queue.
         insert_job(

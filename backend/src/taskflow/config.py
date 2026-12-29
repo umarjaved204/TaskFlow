@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # Every worker watches every queue, so each one makes every pop a little slower.
     max_queues_per_application: int = Field(default=20, ge=1)
     max_schedules_per_application: int = Field(default=100, ge=1)
+    # An application's jobs that have not ended. 0 turns the limit off.
+    max_unfinished_jobs_per_application: int = Field(default=10_000, ge=0)
     # Of one application, over all its keys. 0 turns the limit off.
     rate_limit_per_minute: int = Field(default=1200, ge=0)
     # How long the scheduler keeps finished jobs. With 0, it deletes no old records of any kind.

@@ -15,5 +15,7 @@ services:
     environment:
       # The tests measure how fast the API is, not how well it refuses.
       TASKFLOW_RATE_LIMIT_PER_MINUTE: 0
+      # High enough to never refuse, but the API still counts, as in a normal stack.
+      TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION: 1000000
   scheduler: *image
   worker: *image

@@ -24,5 +24,11 @@ class ScheduleLimitError(ConflictError):
     code = "schedule_limit_reached"
 
 
+class JobLimitError(ConflictError):
+    """The application already has as many unfinished jobs as it may have."""
+
+    code = "job_limit_reached"
+
+
 class TooManyAttemptsError(Exception):
     """Sign-in is refused for a while, whether or not the password is right."""

@@ -127,10 +127,12 @@ class Job(Base):
         ),
         # For listing failed jobs, which are few among many completed ones.
         Index("ix_jobs_failed", "application_id", "id", postgresql_where=text("status = 'failed'")),
-        # For counting unfinished jobs by state, which are few among many finished ones.
+        # For counting unfinished jobs by state, and those of one application. They are few among
+        # many finished ones.
         Index(
             "ix_jobs_unfinished",
             "status",
+            "application_id",
             postgresql_where=text(
                 "status IN ('scheduled', 'pending', 'queued', 'running', 'retrying')"
             ),

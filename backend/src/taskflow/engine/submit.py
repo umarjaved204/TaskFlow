@@ -3,12 +3,43 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, DateTime, Row, case, func, literal
+from sqlalchemy import (
+    BindParameter,
+    ColumnElement,
+    DateTime,
+    Row,
+    bindparam,
+    case,
+    func,
+    literal,
+    select,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from taskflow.db.models import Job, Queue
-from taskflow.domain.states import JobStatus
+from taskflow.domain.states import UNFINISHED, JobStatus
+
+
+def is_full(session: Session, application_id: UUID, limit: int) -> bool:
+    """Whether the application has as many unfinished jobs as it may have. With 0, it never has.
+
+    Takes no lock, so submissions do not wait for each other. Those sent together can all see the
+    last free place, and so pass the limit by a few jobs.
+    """
+    if not limit:
+        return False
+    # Written into the query, or a prepared one could not use the index of unfinished jobs.
+    unfinished: BindParameter[Any] = bindparam(
+        "unfinished", sorted(UNFINISHED), expanding=True, literal_execute=True
+    )
+    found = (
+        select(literal(1))
+        .where(Job.application_id == application_id, Job.status.in_(unfinished))
+        .limit(limit)  # no need to count further
+        .subquery()
+    )
+    return session.scalars(select(func.count()).select_from(found)).one() >= limit
 
 
 def insert_job(
