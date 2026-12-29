@@ -1,6 +1,7 @@
 import signal
 import sys
 from collections.abc import Callable
+from datetime import timedelta
 from functools import partial
 from threading import Thread
 
@@ -13,9 +14,11 @@ from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
 from taskflow.engine.reconcile import reconcile
 from taskflow.observability.logs import configure_logging
+from taskflow.services.retention import delete_jobs
 
 SWEEP_SECONDS = 1.0
 RECONCILE_SECONDS = 30.0
+CLEAN_SECONDS = 3600.0
 
 
 def once(task: Callable[[], object]) -> int:
@@ -31,11 +34,11 @@ if __name__ == "__main__":
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, lambda *_: sys.exit(0))
     settings = Settings()
-    engine = connect_postgres(settings, pool_size=3, time_limits=True)  # one per loop
+    engine = connect_postgres(settings, pool_size=4, time_limits=True)  # one per loop
     redis = connect_redis(settings)
 
-    # These two have threads of their own, because they can take a while: many jobs may be lost at
-    # once, and the backlog may be long. Due jobs and dispatch must not wait for them.
+    # These have threads of their own, because they can take a while: many jobs may be lost at
+    # once, and the backlog and the history may be long. Due jobs and dispatch must not wait.
     reaper = Loop({"Reaping lost jobs": partial(reap_batch, engine)}, interval=SWEEP_SECONDS)
     Thread(target=reaper.run, name="reaper", daemon=True).start()
     reconciler = Loop(
@@ -44,6 +47,14 @@ if __name__ == "__main__":
     )
     reconciler.wake()  # Redis may have lost its data while no scheduler was running
     Thread(target=reconciler.run, name="reconciler", daemon=True).start()
+
+    if settings.job_retention_days:
+        keep = timedelta(days=settings.job_retention_days)
+        cleaner = Loop(
+            {"Deleting old jobs": partial(delete_jobs, engine, keep)}, interval=CLEAN_SECONDS
+        )
+        cleaner.wake()  # or a scheduler that restarts every hour would never get to it
+        Thread(target=cleaner.run, name="cleaner", daemon=True).start()
 
     Loop(
         {

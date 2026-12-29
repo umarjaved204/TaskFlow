@@ -74,6 +74,9 @@ services:
   scheduler:
     <<: *backend
     command: ["python", "-m", "taskflow.scheduler"]
+    environment:
+      <<: *backend-environment
+      TASKFLOW_JOB_RETENTION_DAYS: ${TASKFLOW_JOB_RETENTION_DAYS:-30}
     depends_on: *backend-depends-on
 
   worker:

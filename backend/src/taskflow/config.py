@@ -1,5 +1,13 @@
-from pydantic import Field, SecretStr
+from typing import Annotated
+
+from pydantic import AfterValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _keep_a_week(days: int) -> int:
+    if 0 < days < 7:
+        raise ValueError("Must be 0, to keep everything, or at least 7: the analytics show a week")
+    return days
 
 
 class Settings(BaseSettings):
@@ -27,6 +35,8 @@ class Settings(BaseSettings):
     # Every worker watches every queue, so each one makes every pop a little slower.
     max_queues_per_application: int = Field(default=20, ge=1)
     max_schedules_per_application: int = Field(default=100, ge=1)
+    # How long the scheduler keeps finished jobs. With 0, it deletes no old records of any kind.
+    job_retention_days: Annotated[int, Field(ge=0, le=36500), AfterValidator(_keep_a_week)] = 30
     # Each slot runs one job at a time in a Python process of its own.
     worker_slots: int = Field(default=4, ge=1)
     # How long a stopping worker lets its jobs run before it gives them back.

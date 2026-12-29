@@ -56,41 +56,48 @@ def submit_job(
     """
     check_size(payload)
     target = get_queue(session, application_id, queue)
-    new = insert_job(
-        session,
-        target,
-        task=task,
-        payload=payload,
-        timeout_seconds=timeout_seconds,
-        max_retries=max_retries,
-        priority=priority,
-        run_at=run_at,
-        idempotency_key=idempotency_key,
-        request_hash=request_hash,
-        # What get_job would find, without asking again.
-        returning=(
-            *_JOB,
-            Job.payload,
-            Job.result,
-            literal(target.name).label("queue"),
-            null().label("schedule"),
-            null().label("error_type"),
-            null().label("error_message"),
-        ),
-    )
-    if new is not None:
-        return new, True
+    while True:
+        new = insert_job(
+            session,
+            target,
+            task=task,
+            payload=payload,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            priority=priority,
+            run_at=run_at,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            # What get_job would find, without asking again.
+            returning=(
+                *_JOB,
+                Job.payload,
+                Job.result,
+                literal(target.name).label("queue"),
+                null().label("schedule"),
+                null().label("error_type"),
+                null().label("error_message"),
+            ),
+        )
+        if new is not None:
+            return new, True
 
-    original_id, original_hash = session.execute(
-        select(Job.id, Job.request_hash).where(
-            Job.application_id == application_id, Job.idempotency_key == idempotency_key
-        )
-    ).one()
-    if original_hash != request_hash:
-        raise IdempotencyKeyReusedError(
-            "This idempotency key was already used for a different request."
-        )
-    return get_job(session, application_id, original_id), False
+        # If the original is deleted before it has been read, its key is free again.
+        original = session.execute(
+            select(Job.id, Job.request_hash).where(
+                Job.application_id == application_id, Job.idempotency_key == idempotency_key
+            )
+        ).one_or_none()
+        if original is None:
+            continue
+        if original.request_hash != request_hash:
+            raise IdempotencyKeyReusedError(
+                "This idempotency key was already used for a different request."
+            )
+        try:
+            return get_job(session, application_id, original.id), False
+        except NotFoundError:
+            continue
 
 
 def get_job(session: Session, application_id: UUID, job_id: UUID) -> JobRow:
