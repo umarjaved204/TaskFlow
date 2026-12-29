@@ -89,6 +89,8 @@ def test_mistakes_exit_with_1_and_one_plain_line(
         ["create-app", "   "],
         ["create-app", "x" * 101],
         ["create-app", "two\nlines"],
+        ["create-app", "a,b"],
+        ["create-app", "a/b"],
         ["create-key", "app", "k", "--expires-in-days", "0"],
         ["create-key", "app", "k", "--expires-in-days", "99999999999"],
     ],

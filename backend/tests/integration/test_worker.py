@@ -19,11 +19,15 @@ from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
 from taskflow.broker import ready
-from taskflow.db.models import Job, JobAttempt, Queue, Worker
+from taskflow.db.models import Application, Job, JobAttempt, Queue, Worker
 from taskflow.engine.dispatch import dispatch_batch
 from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
-from taskflow.services.applications import disable_application, enable_application
+from taskflow.services.applications import (
+    create_application,
+    disable_application,
+    enable_application,
+)
 
 type AddJobs = Callable[..., set[str]]
 
@@ -245,6 +249,86 @@ def test_a_worker_drops_the_queues_of_a_disabled_application(
     assert {line["level"] for line in lines(log)} == {"info"}
 
 
+@pytest.fixture
+def shop(engine: Engine, redis: Redis) -> Callable[..., UUID]:
+    """A function that adds a queue to an application, and the application if it is new."""
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE applications, workers CASCADE"))
+    redis.flushdb()
+
+    def add_queue(name: str, application: str = "shop") -> UUID:
+        with Session(engine) as session, session.begin():
+            owner = session.scalar(select(Application).where(Application.name == application))
+            owner = owner or create_application(session, application, actor="test")
+            queue = Queue(
+                application_id=owner.id,
+                name=name,
+                default_timeout_seconds=60,
+                max_retries=0,
+                retry_initial_delay_seconds=1,
+                retry_multiplier=1,
+                retry_max_delay_seconds=1,
+            )
+            session.add(queue)
+            session.flush()
+            return queue.id
+
+    return add_queue
+
+
+def test_a_limited_worker_runs_only_the_jobs_of_its_queues(
+    engine: Engine, redis: Redis, tmp_path: Path, shop: Callable[..., UUID], add_jobs: AddJobs
+) -> None:
+    emails, bulk, namesake = shop("emails"), shop("bulk"), shop("emails", "other")
+
+    def add(queue_id: UUID, count: int = 1) -> None:
+        add_jobs(engine, queue_id, count)
+        with engine.begin() as connection:
+            connection.execute(update(Job).where(Job.status == "pending").values(task="echo"))
+        while dispatch_batch(engine, redis):
+            pass
+
+    def jobs(queue_id: UUID) -> dict[str, int]:
+        with engine.connect() as connection:
+            query = select(Job.status, func.count()).where(Job.queue_id == queue_id)
+            return {str(status): n for status, n in connection.execute(query.group_by(Job.status))}
+
+    add(bulk, 50)
+    add(namesake, 50)
+    queues = {"TASKFLOW_WORKER_QUEUES": "shop/emails, shop/later"}
+    with running_worker(tmp_path / "limited.log", **queues) as (_, log):
+        add(emails, 3)
+        eventually(lambda: jobs(emails) == {"completed": 3}, log)
+
+        with engine.begin() as connection:
+            paused = update(Queue).where(Queue.id == emails).values(paused_at=func.now())
+            connection.execute(paused)
+        time.sleep(6)  # long enough to read the queues again
+        later = shop("later")
+        created = time.monotonic()
+        add(later)
+        eventually(lambda: jobs(later) == {"completed": 1}, log)
+        assert time.monotonic() - created < 10  # 5 s to notice it, and time to run the job
+        with engine.begin() as connection:
+            connection.execute(paused.values(paused_at=None))
+            connection.execute(
+                update(Application).values(disabled_at=func.now())  # of both applications
+            )
+        time.sleep(8)  # and to end a pop that had begun
+        with engine.begin() as connection:
+            job_id = connection.scalar(select(Job.id).where(Job.queue_id == emails).limit(1))
+        assert job_id is not None
+        ready.push(redis, [(job_id, emails, 0.0)])
+        time.sleep(3)
+        assert redis.zcard(ready.key(emails)) == 1  # nobody pops from it
+
+        warnings = [line for line in lines(log) if line["level"] != "info"]
+        assert [line["queue"] for line in warnings] == ["shop/later"]  # once, not every 5 s
+    assert (jobs(bulk), jobs(namesake)) == ({"queued": 50}, {"queued": 50})
+    with engine.connect() as connection:
+        assert connection.scalar(select(Worker.queues)) == ["shop/emails", "shop/later"]
+
+
 def test_a_failing_job_is_retried_by_real_processes(
     engine: Engine, log: Path, client: TestClient, new_app: Callable[[], dict[str, str]]
 ) -> None:
@@ -361,17 +445,22 @@ def test_a_job_that_always_kills_its_worker_ends_up_failed(
     assert errors == ["lease_expired", "lease_expired"]
 
 
-def test_a_worker_without_handlers_refuses_to_start() -> None:
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("TASKFLOW_TASK_MODULES", " , "), ("TASKFLOW_WORKER_QUEUES", "shop/emails,reports")],
+)
+def test_a_worker_with_a_bad_setting_refuses_to_start(setting: str, value: str) -> None:
     worker = subprocess.run(
         [sys.executable, "-m", "taskflow.worker"],
-        env={**os.environ, "TASKFLOW_TASK_MODULES": " , "},
+        env={**os.environ, "TASKFLOW_TASK_MODULES": "sample_handlers", setting: value},
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
     )
     assert worker.returncode == 1
-    assert "TASKFLOW_TASK_MODULES" in worker.stderr
+    assert setting in worker.stderr
+    assert len(worker.stderr.splitlines()) == 1
 
 
 if sys.platform != "win32":  # where a process cannot be sent SIGTERM

@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from redis import Redis, RedisError
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, and_, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -25,8 +25,8 @@ CHECK_SECONDS = 0.5
 
 
 class Supervisor:
-    """A worker process: several slots, each in its own thread, for all queues but those that are
-    paused or belong to a disabled application."""
+    """A worker process: several slots, each in its own thread, for all queues, or only
+    the given ones. Skips those that are paused or belong to a disabled application."""
 
     def __init__(
         self,
@@ -37,13 +37,17 @@ class Supervisor:
         modules: Sequence[str],
         slots: int,
         shutdown_seconds: float,
+        queues: Sequence[tuple[str, str]] = (),
     ) -> None:
+        """queues holds pairs of an application's and a queue's name. Empty means every queue."""
         self._engine = engine
         self._heartbeat_engine = heartbeat_engine
         self._heartbeat = Heartbeat(heartbeat_engine)
         self._redis = redis
         self._modules = modules
         self._slots = slots
+        self._queues = queues
+        self._unknown: set[tuple[str, str]] = set()  # already logged
         self._queue_ids: Sequence[UUID] = ()
         self._skip_until: dict[UUID, float] = {}
         self._shutdown_seconds = shutdown_seconds
@@ -66,7 +70,8 @@ class Supervisor:
                 insert(Worker).values(self._describe()).returning(Worker.id)
             ).scalar_one()
         with log_context(worker_id=worker_id):
-            logger.info("Worker started", extra={"fields": {"slots": self._slots}})
+            fields = {key: self._describe()[key] for key in ("slots", "queues")}
+            logger.info("Worker started", extra={"fields": fields})
             heartbeat = Thread(target=self._run_heartbeat, args=(worker_id,), daemon=True)
             heartbeat.start()
             slots = [
@@ -91,15 +96,24 @@ class Supervisor:
             logger.info("Worker stopped")
 
     def _refresh_queues(self) -> None:
+        is_open = and_(Queue.paused_at.is_(None), Application.disabled_at.is_(None))
+        query = select(Queue.id, Application.name, Queue.name, is_open).join(Application)
+        if self._queues:
+            query = query.where(tuple_(Application.name, Queue.name).in_(self._queues))
         try:
             with self._engine.connect() as connection:
-                self._queue_ids = connection.scalars(
-                    select(Queue.id)
-                    .join(Application)
-                    .where(Queue.paused_at.is_(None), Application.disabled_at.is_(None))
-                ).all()
+                found = connection.execute(query).all()
         except SQLAlchemyError:
             logger.warning("Could not read the queues; using the last list", exc_info=True)
+            return
+        self._queue_ids = [queue_id for queue_id, _, _, can_start in found if can_start]
+        names = {(application, queue) for _, application, queue, _ in found}
+        for unknown in set(self._queues) - names - self._unknown:
+            self._unknown.add(unknown)
+            logger.warning(
+                "This queue does not exist yet; it is served once it does",
+                extra={"fields": {"queue": "/".join(unknown)}},
+            )
 
     def _run_heartbeat(self, worker_id: UUID) -> None:
         with log_context(worker_id=worker_id):
@@ -125,7 +139,11 @@ class Supervisor:
             logger.warning("Could not report the worker's status: %s", type(error).__name__)
 
     def _describe(self) -> dict[str, Any]:
-        return {"host": socket.gethostname()[:255], "slots": self._slots}
+        return {
+            "host": socket.gethostname()[:255],
+            "slots": self._slots,
+            "queues": ["/".join(names) for names in self._queues] or None,
+        }
 
     def _run_slot(self, worker_id: UUID) -> None:
         child = Child(self._modules, worker_id)

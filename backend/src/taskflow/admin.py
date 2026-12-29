@@ -4,7 +4,7 @@ import argparse
 import getpass
 import io
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import create_engine
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.config import Settings
 from taskflow.db.models import ApiKey
-from taskflow.domain.names import clean_name
+from taskflow.domain.names import clean_application_name, clean_name
 from taskflow.domain.passwords import PasswordHash
 from taskflow.services.api_keys import create_key, list_keys, revoke_key
 from taskflow.services.applications import (
@@ -26,11 +26,14 @@ from taskflow.services.errors import ConflictError, NotFoundError
 ACTOR = "cli"
 
 
-def _name(value: str) -> str:
-    try:
-        return clean_name(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+def _name(clean: Callable[[str], str]) -> Callable[[str], str]:
+    def convert(value: str) -> str:
+        try:
+            return clean(value)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from None
+
+    return convert
 
 
 def _days(value: str) -> int:
@@ -44,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     command = commands.add_parser("create-app", help="create an application")
-    command.add_argument("name", type=_name)
+    command.add_argument("name", type=_name(clean_application_name))
 
     for name, text in (
         ("disable-app", "refuse an application's keys and start none of its jobs"),
@@ -55,7 +58,9 @@ def _parser() -> argparse.ArgumentParser:
 
     command = commands.add_parser("create-key", help="create an API key and print it once")
     command.add_argument("application", help="the application's name")
-    command.add_argument("name", type=_name, help="a label, such as what will use the key")
+    command.add_argument(
+        "name", type=_name(clean_name), help="a label, such as what will use the key"
+    )
     command.add_argument("--expires-in-days", type=_days, metavar="DAYS")
 
     command = commands.add_parser("list-keys", help="list an application's keys, without secrets")

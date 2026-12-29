@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from taskflow.api.auth import CurrentActor, CurrentApplication
 from taskflow.api.errors import ErrorBody
+from taskflow.domain.names import NAME_PATTERN
 from taskflow.services import queues
 
 router = APIRouter(
@@ -14,9 +15,6 @@ router = APIRouter(
     tags=["queues"],
     responses={status: {"model": ErrorBody} for status in (401, 422, 429)},
 )
-
-# Safe to use in a URL without escaping.
-NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
 
 Timeout = Annotated[
     int, Field(ge=1, le=3600, description="Used by jobs that do not set their own timeout")

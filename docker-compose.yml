@@ -89,6 +89,7 @@ services:
       <<: *backend-environment
       PYTHONPATH: /handlers
       TASKFLOW_TASK_MODULES: example_tasks
+      TASKFLOW_WORKER_QUEUES: ${TASKFLOW_WORKER_QUEUES:-}
       TASKFLOW_SHUTDOWN_SECONDS: ${TASKFLOW_SHUTDOWN_SECONDS:-330}
     volumes: ["./backend/examples:/handlers:ro"]
     depends_on: *backend-depends-on

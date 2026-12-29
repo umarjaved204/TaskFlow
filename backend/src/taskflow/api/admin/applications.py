@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
 from taskflow.db.models import Application
-from taskflow.domain.names import clean_name
+from taskflow.domain.names import clean_application_name, clean_name
 from taskflow.services import api_keys, applications
 
 ACTOR = "admin"
@@ -35,7 +35,7 @@ Prefix = Annotated[str, Path(pattern=r"^[0-9a-f]{12}$")]
 class ApplicationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: Name
+    name: Annotated[str, AfterValidator(clean_application_name)]
 
 
 class ApplicationOut(BaseModel):

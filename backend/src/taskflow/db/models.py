@@ -15,11 +15,12 @@ from sqlalchemy import (
     LargeBinary,
     MetaData,
     String,
+    Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus, Overlap
@@ -246,6 +247,8 @@ class Worker(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     host: Mapped[str] = mapped_column(String(255))
     slots: Mapped[int]
+    # As in TASKFLOW_WORKER_QUEUES. Empty if it serves every queue.
+    queues: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

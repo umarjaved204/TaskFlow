@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from taskflow.api.auth import CurrentActor, CurrentApplication
 from taskflow.api.errors import ErrorBody
-from taskflow.api.v1.queues import NAME_PATTERN
 from taskflow.domain.json_values import check_json
+from taskflow.domain.names import NAME_PATTERN
 from taskflow.domain.states import AttemptOutcome, FailureReason, JobStatus
 from taskflow.services import jobs
 

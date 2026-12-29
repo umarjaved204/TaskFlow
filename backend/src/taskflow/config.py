@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     job_retention_days: Annotated[int, Field(ge=0, le=36500), AfterValidator(_keep_a_week)] = 30
     # Each slot runs one job at a time in a Python process of its own.
     worker_slots: int = Field(default=4, ge=1)
+    # Such as shop/emails,shop/reports. Empty means every queue of every application.
+    worker_queues: str = ""
     # How long a stopping worker lets its jobs run before it gives them back.
     shutdown_seconds: int = Field(default=330, ge=0)
     task_modules: str = ""  # comma-separated; only workers need it

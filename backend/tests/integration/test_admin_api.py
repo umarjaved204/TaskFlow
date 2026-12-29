@@ -212,6 +212,13 @@ def test_repeating_and_refused_actions_leave_no_record(admin: TestClient, app: A
     assert records(admin, url) == before
 
 
+def test_only_application_names_cannot_have_a_slash(admin: TestClient, app: App) -> None:
+    refused = admin.post(APPS, json={"name": "a/b"})
+    assert refused.status_code == 422
+    assert "comma or a slash" in refused.json()["error"]["details"][0]["message"]
+    assert admin.post(f"{app[0]}/keys", json={"name": "ci/cd"}).status_code == 201
+
+
 def test_an_action_that_cannot_be_recorded_does_not_happen(
     admin: TestClient, app: App, audit_blocked: Callable[[], AbstractContextManager[None]]
 ) -> None:

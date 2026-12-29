@@ -16,7 +16,7 @@ from taskflow.api.admin.applications import ACTOR, ChosenApplication
 from taskflow.api.admin.paging import Limit
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1 import jobs, queues, schedules
-from taskflow.api.v1.queues import NAME_PATTERN
+from taskflow.domain.names import NAME_PATTERN
 from taskflow.domain.states import JobStatus
 from taskflow.services.queues import list_queues_with_counts
 
