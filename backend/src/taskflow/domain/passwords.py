@@ -19,8 +19,8 @@ class PasswordHash:
     key: bytes
 
     @classmethod
-    def create(cls, password: str, *, n: int = 2**15, r: int = 8, p: int = 1) -> Self:
-        """The default settings need 32 MB for each check."""
+    def create(cls, password: str, *, n: int = 2**15, r: int = 8, p: int = 3) -> Self:
+        """The default settings are among those OWASP advises, and need 32 MB for each check."""
         salt = secrets.token_bytes(16)
         return cls(n, r, p, salt, _scrypt(password, salt, n, r, p))
 

@@ -2,7 +2,7 @@ import pytest
 
 from taskflow.domain.passwords import PasswordHash
 
-CHEAP = PasswordHash.create("correct horse", n=2)
+CHEAP = PasswordHash.create("correct horse", n=2, p=1)
 
 
 def test_only_the_right_password_matches_after_a_round_trip() -> None:
@@ -15,7 +15,7 @@ def test_only_the_right_password_matches_after_a_round_trip() -> None:
 
 def test_the_default_settings_fit_the_memory_limit() -> None:
     created = PasswordHash.create("pässwörd")
-    assert (created.n, created.r, created.p) == (32768, 8, 1)
+    assert (created.n, created.r, created.p) == (32768, 8, 3)
     assert PasswordHash.parse(str(created)).matches("pässwörd")
 
 
