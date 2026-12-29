@@ -33,13 +33,12 @@ def is_full(session: Session, application_id: UUID, limit: int) -> bool:
     unfinished: BindParameter[Any] = bindparam(
         "unfinished", sorted(UNFINISHED), expanding=True, literal_execute=True
     )
-    found = (
-        select(literal(1))
-        .where(Job.application_id == application_id, Job.status.in_(unfinished))
-        .limit(limit)  # no need to count further
-        .subquery()
+    # Counts them all. With a LIMIT, Postgres may hope to find enough soon, and then read all of the
+    # application's finished jobs instead of the index.
+    count = select(func.count()).where(
+        Job.application_id == application_id, Job.status.in_(unfinished)
     )
-    return session.scalars(select(func.count()).select_from(found)).one() >= limit
+    return session.scalars(count).one() >= limit
 
 
 def insert_job(

@@ -138,9 +138,14 @@ def test_a_schedule_skips_its_runs_while_the_application_is_full(
 
 
 def test_counting_uses_the_index_even_in_a_prepared_statement(
-    engine: Engine, queue_id: UUID, add_jobs: Callable[..., set[str]]
+    engine: Engine,
+    queue_id: UUID,
+    new_queue: Callable[[], UUID],
+    add_jobs: Callable[..., set[str]],
 ) -> None:
     add_jobs(engine, queue_id, 100)
+    # With these, Postgres expects far more unfinished jobs among the finished ones than there are.
+    add_jobs(engine, new_queue(), 9000)
     with engine.begin() as connection:
         application_id = connection.scalar(select(Queue.application_id).where(Queue.id == queue_id))
         connection.execute(
@@ -166,7 +171,6 @@ def test_counting_uses_the_index_even_in_a_prepared_statement(
     event.remove(engine, "before_cursor_execute", remember)
     with engine.connect() as connection:
         connection.execute(text("SET plan_cache_mode = force_generic_plan"))
-        connection.execute(text("SET enable_seqscan = off"))
         statement, parameters = sent[0]
         for name in parameters:
             statement = statement.replace(f"%({name})s", "%s")
