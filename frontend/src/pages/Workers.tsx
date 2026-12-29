@@ -26,6 +26,22 @@ const COLUMNS: Column<Worker>[] = [
   { label: 'State', cell: ({ state }) => <StatusBadge state={state} />, wide: true },
   { label: 'Busy slots', cell: ({ busy, slots }) => `${busy} of ${slots}`, numeric: true },
   {
+    label: 'Queues',
+    cell: ({ queues }) =>
+      queues ? (
+        <ul className="py-1">
+          {queues.map((name) => (
+            <li key={name} title={name} className="max-w-48 truncate">
+              {name}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="text-muted">All</span>
+      ),
+    wide: true,
+  },
+  {
     label: 'Running jobs',
     cell: ({ jobs }) =>
       jobs.length ? (

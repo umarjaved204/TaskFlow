@@ -50,6 +50,7 @@ def list_workers(
             Worker.id,
             Worker.host,
             Worker.slots,
+            Worker.queues,
             func.coalesce(busy.c.busy, 0).label("busy"),
             func.coalesce(busy.c.jobs, literal([], JSONB)).label("jobs"),
             state.label("state"),

@@ -35,6 +35,9 @@ class WorkerOut(BaseModel):
     state: WorkerState
     busy: int = Field(description="Slots that are running a job")
     slots: int
+    queues: list[str] | None = Field(
+        description="The only queues it serves, as application/queue; null if it serves every queue"
+    )
     jobs: list[RunningJob] = Field(description="The jobs in the busy slots, longest running first")
     started_at: datetime
     last_seen_at: datetime

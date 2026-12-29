@@ -89,6 +89,8 @@ export type Worker = {
   state: 'active' | 'draining' | 'stopped' | 'dead'
   busy: number
   slots: number
+  /** As application/queue. Null if it serves every queue. */
+  queues: string[] | null
   /** What the busy slots run, longest running first. */
   jobs: { id: string; application_id: string; task: string }[]
   started_at: string

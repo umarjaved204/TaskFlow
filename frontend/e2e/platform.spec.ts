@@ -74,12 +74,14 @@ test('a worker shows its running job, and is dead after it was killed', async ({
   await expect(job).toHaveCount(0, { timeout: 15_000 })
 
   // One of its own, so that the others are left alone. Its host name is its container ID.
-  const container = docker('compose', 'run', '--detach', '--rm', '--no-deps', 'worker')
+  const limited = ['--env', 'TASKFLOW_WORKER_QUEUES=nobody/nothing']
+  const container = docker('compose', 'run', '--detach', '--rm', '--no-deps', ...limited, 'worker')
   try {
     const host = docker('inspect', '--format', '{{.Config.Hostname}}', container)
     const row = page.getByRole('row').filter({ hasText: host })
     await expect(row).toContainText('Active', { timeout: 30_000 })
     await expect(row).toContainText('0 of 4')
+    await expect(row).toContainText('nobody/nothing')
     docker('kill', container)
     await expect(row).toContainText('Dead', { timeout: 45_000 })
   } finally {

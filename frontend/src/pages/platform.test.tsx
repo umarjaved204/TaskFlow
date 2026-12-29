@@ -27,6 +27,7 @@ function worker(values: Partial<Worker> = {}): Worker {
   return {
     id: 'w1',
     host: 'host-1',
+    queues: null,
     state: 'active',
     busy: 0,
     slots: 4,
@@ -171,12 +172,15 @@ test('a worker shows its slots, links to its jobs, and changes without a reload'
   open('/workers')
   const table = await screen.findByRole('table', { name: 'Workers' })
   expect(table.textContent).toContain('1 of 4')
+  within(table).getByRole('cell', { name: 'All' })
   const link = within(table).getByRole('link', { name: 'job-1' })
   expect(link.getAttribute('href')).toBe('/applications/b/jobs/job-1')
-  items = [worker({ state: 'dead' })]
+  items = [worker({ state: 'dead', queues: ['shop/emails', 'shop/reports'] })]
   await refresh()
   await waitFor(() => expect(table.textContent).toContain('Dead'))
   expect(table.textContent).toContain('0 of 4')
+  const queues = within(table).getAllByRole('listitem').map((item) => item.textContent)
+  expect(queues).toEqual(['shop/emails', 'shop/reports'])
 })
 
 test('the audit log is filtered by the application in the address', async () => {
