@@ -16,7 +16,7 @@ from pydantic import (
 )
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentActor, CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication, KeyRoute
 from taskflow.api.errors import ErrorBody
 from taskflow.domain.json_values import check_json
 from taskflow.domain.names import NAME_PATTERN
@@ -25,6 +25,7 @@ from taskflow.services import jobs
 
 router = APIRouter(
     prefix="/jobs",
+    route_class=KeyRoute,
     tags=["jobs"],
     responses={status: {"model": ErrorBody} for status in (401, 404, 422, 429)},
 )
@@ -178,6 +179,7 @@ def _hash(body: JobSubmit) -> bytes:
     status_code=201,
     responses={
         200: {"model": JobOut, "description": "The job this idempotency key already created"},
+        409: {"model": ErrorBody, "description": "The application has too many unfinished jobs"},
         413: {"model": ErrorBody},
     },
 )
@@ -208,6 +210,7 @@ def submit_job(
             run_at=body.run_at,
             idempotency_key=idempotency_key,
             request_hash=_hash(body) if idempotency_key is not None else None,
+            max_unfinished=request.app.state.settings.max_unfinished_jobs_per_application,
         )
         job = JobOut.model_validate(row)
     if not created:

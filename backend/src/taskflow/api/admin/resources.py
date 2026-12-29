@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from taskflow.api.admin.applications import ACTOR, ChosenApplication
+from taskflow.api.admin.auth import AdminRoute
 from taskflow.api.admin.paging import Limit
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1 import jobs, queues, schedules
@@ -23,6 +24,7 @@ from taskflow.services.queues import list_queues_with_counts
 router = APIRouter(
     prefix="/applications/{application_id}",
     tags=["admin"],
+    route_class=AdminRoute,
     responses={status: {"model": ErrorBody} for status in (401, 403, 404, 422)},
 )
 

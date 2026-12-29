@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from taskflow.api.admin.auth import AdminRoute
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
 from taskflow.domain.states import JobStatus, WorkerState
@@ -17,7 +18,9 @@ from taskflow.services import activity, audit, workers
 from taskflow.services.activity import Period
 
 router = APIRouter(
-    tags=["admin"], responses={status: {"model": ErrorBody} for status in (401, 422)}
+    tags=["admin"],
+    route_class=AdminRoute,
+    responses={status: {"model": ErrorBody} for status in (401, 422)},
 )
 
 

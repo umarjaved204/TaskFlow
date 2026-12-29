@@ -7,7 +7,7 @@ from fastapi import APIRouter, Path, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentActor, CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication, KeyRoute
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1.jobs import JobSpec
 from taskflow.domain.cron import next_run
@@ -17,6 +17,7 @@ from taskflow.services import schedules
 
 router = APIRouter(
     prefix="/schedules",
+    route_class=KeyRoute,
     tags=["schedules"],
     responses={status: {"model": ErrorBody} for status in (401, 404, 422, 429)},
 )

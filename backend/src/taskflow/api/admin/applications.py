@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Path, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from taskflow.api.admin.auth import AdminRoute
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
 from taskflow.db.models import Application
@@ -17,6 +18,7 @@ ACTOR = "admin"
 router = APIRouter(
     prefix="/applications",
     tags=["admin"],
+    route_class=AdminRoute,
     responses={status: {"model": ErrorBody} for status in (401, 403, 404, 422)},
 )
 

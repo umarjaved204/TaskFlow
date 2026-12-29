@@ -11,7 +11,7 @@ from taskflow.services.paging import newest_first
 
 def record(
     session: Session,
-    application_id: UUID,
+    application_id: UUID | None,
     *,
     actor: str,
     action: str,

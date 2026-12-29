@@ -9,7 +9,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from taskflow.api.app import create_app
-from taskflow.api.auth import CurrentApplication
+from taskflow.api.auth import CurrentApplication, KeyRoute
 from taskflow.db.models import ApiKey, Application
 from taskflow.services.api_keys import generate_key
 
@@ -19,6 +19,7 @@ HOUR = timedelta(hours=1)
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     app = create_app()
+    app.router.route_class = KeyRoute
 
     @app.get("/whoami")
     def whoami(application_id: CurrentApplication) -> UUID:

@@ -2,19 +2,32 @@ import logging
 from datetime import datetime
 from threading import Lock
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy.orm import Session
 
-from taskflow.api.admin.auth import COOKIE, CurrentAdmin, check_origin
+from taskflow.api.admin.applications import ACTOR
+from taskflow.api.admin.auth import COOKIE, AdminRoute, CurrentAdmin, check_origin
+from taskflow.api.checked_route import CheckedRoute
 from taskflow.api.errors import ErrorBody
-from taskflow.services import admin_sessions, login_throttle
+from taskflow.services import admin_sessions, audit, login_throttle
 
 logger = logging.getLogger(__name__)
 
+
+class SignInRoute(CheckedRoute):
+    """Checks the origin first, so that other sites cannot use up the attempts."""
+
+    @staticmethod
+    async def check(request: Request) -> None:
+        check_origin(request)
+
+
 # Apart from the rest, because it is the only admin route that works without a session.
-sign_in_router = APIRouter(prefix="/session", tags=["admin"])
-router = APIRouter(prefix="/session", tags=["admin"], responses={401: {"model": ErrorBody}})
+sign_in_router = APIRouter(prefix="/session", tags=["admin"], route_class=SignInRoute)
+router = APIRouter(
+    prefix="/session", tags=["admin"], route_class=AdminRoute, responses={401: {"model": ErrorBody}}
+)
 
 COOKIE_PATH = "/api/admin"
 
@@ -38,7 +51,6 @@ class SessionOut(BaseModel):
 @sign_in_router.post(
     "",
     status_code=201,
-    dependencies=[Depends(check_origin)],  # first, so other sites cannot use up the attempts
     responses={status: {"model": ErrorBody} for status in (401, 403, 422, 429, 503)},
 )
 def sign_in(request: Request, response: Response, body: SignIn) -> SessionOut:
@@ -64,6 +76,9 @@ def sign_in(request: Request, response: Response, body: SignIn) -> SessionOut:
     with Session(engine) as session, session.begin():
         login_throttle.clear_attempts(session, address)
         token, started = admin_sessions.start_session(session, password)
+        audit.record(
+            session, None, actor=ACTOR, action="admin.sign_in", target=f"address:{address}"
+        )
         result = SessionOut.model_validate(started)
     logger.info("Admin signed in", extra={"fields": {"address": address}})
     response.set_cookie(

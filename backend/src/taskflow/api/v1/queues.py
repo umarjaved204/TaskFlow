@@ -5,13 +5,14 @@ from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from taskflow.api.auth import CurrentActor, CurrentApplication
+from taskflow.api.auth import CurrentActor, CurrentApplication, KeyRoute
 from taskflow.api.errors import ErrorBody
 from taskflow.domain.names import NAME_PATTERN
 from taskflow.services import queues
 
 router = APIRouter(
     prefix="/queues",
+    route_class=KeyRoute,
     tags=["queues"],
     responses={status: {"model": ErrorBody} for status in (401, 422, 429)},
 )
