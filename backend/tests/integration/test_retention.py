@@ -16,12 +16,18 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Engine, delete, func, insert, select, text, update
+from sqlalchemy import Engine, create_engine, delete, event, func, insert, select, text, update
 
-from taskflow.db.models import Job, JobAttempt
+from taskflow.db.models import AdminSession, AuditRecord, Job, JobAttempt, LoginThrottle, Worker
 from taskflow.domain.states import FINISHED, JobStatus
 from taskflow.services import jobs, retention
-from taskflow.services.retention import delete_jobs
+from taskflow.services.retention import (
+    delete_audit_records,
+    delete_jobs,
+    delete_sessions,
+    delete_sign_in_counters,
+    delete_workers,
+)
 
 type AddJobs = Callable[..., set[str]]
 type AddJob = Callable[..., UUID]
@@ -38,7 +44,11 @@ BLOCKED = text(
 @pytest.fixture(autouse=True)
 def empty(engine: Engine) -> None:
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE applications, workers, audit_log CASCADE"))
+        connection.execute(
+            text(
+                "TRUNCATE applications, workers, audit_log, admin_sessions, login_throttle CASCADE"
+            )
+        )
 
 
 @pytest.fixture
@@ -329,3 +339,142 @@ def test_a_deletion_that_fails_does_not_stop_the_rest(
     finally:
         with engine.begin() as connection:
             connection.execute(text("DROP TABLE keeps_jobs"))
+
+
+def names(engine: Engine, column: Any) -> set[Any]:
+    with engine.connect() as connection:
+        return set(connection.scalars(select(column)))
+
+
+def test_which_workers_are_deleted(engine: Engine, add_job: AddJob, worker_id: UUID) -> None:
+    add_job(1)  # by worker_id
+    with engine.begin() as connection:
+        connection.execute(
+            update(Worker).values(
+                last_seen_at=func.now() - timedelta(days=9), stopped_at=func.now(), host="has a job"
+            )
+        )
+        for host, silent, stopping, stopped in (
+            ("idle", 0, False, False),
+            ("silent for 23 hours", 23, False, False),
+            ("silent for 25 hours", 25, False, False),
+            ("draining", 0, True, False),
+            ("killed while draining", 25, True, False),
+            ("stopped", 0, True, True),
+        ):
+            connection.execute(
+                insert(Worker).values(
+                    host=host,
+                    slots=1,
+                    started_at=func.now() - timedelta(days=90),
+                    last_seen_at=func.now() - timedelta(hours=silent),
+                    stopping_at=func.now() if stopping else None,
+                    stopped_at=func.now() if stopped else None,
+                )
+            )
+    assert delete_workers(engine) == 3
+    alive = {"idle", "silent for 23 hours", "draining"}
+    assert names(engine, Worker.host) == alive | {"has a job"}
+    with engine.begin() as connection:
+        connection.execute(delete(JobAttempt))
+    assert delete_workers(engine) == 1
+    assert names(engine, Worker.host) == alive
+
+
+def test_a_worker_that_claims_a_job_meanwhile_is_kept(
+    engine: Engine, queue_id: UUID, worker_id: UUID, add_jobs: AddJobs
+) -> None:
+    """It was silent for a day, and claims a job after the query and before its lock."""
+    job_id = UUID(add_jobs(engine, queue_id).pop())
+    with engine.begin() as connection:
+        connection.execute(update(Worker).values(last_seen_at=func.now() - timedelta(days=2)))
+
+    def claim_first(_c: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if statement.startswith("DELETE FROM workers"):
+            other = create_engine(engine.url)
+            with other.begin() as connection:  # what a claim that has just committed leaves
+                connection.execute(text("SET LOCAL session_replication_role = replica"))
+                connection.execute(
+                    insert(JobAttempt).values(
+                        job_id=job_id, attempt=1, worker_id=worker_id, ready_at=func.now()
+                    )
+                )
+            other.dispose()
+
+    event.listen(engine, "before_cursor_execute", claim_first)
+    try:
+        assert delete_workers(engine) == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", claim_first)
+    assert names(engine, Worker.id) == {worker_id}
+
+
+def test_old_sessions_counters_and_audit_records_are_deleted(engine: Engine) -> None:
+    with engine.begin() as connection:
+        for name, session_ends_in, window_began, recorded in (
+            ("old", -1, 16, 366),
+            ("new", 1, 14, 364),
+        ):
+            connection.execute(
+                insert(AdminSession).values(
+                    token_hash=name.encode(),
+                    csrf_token="c",  # noqa: S106
+                    password_fingerprint=b"p",
+                    expires_at=func.now() + timedelta(minutes=session_ends_in),
+                )
+            )
+            connection.execute(
+                insert(LoginThrottle).values(
+                    key=name,
+                    attempts=5,
+                    window_started_at=func.now() - timedelta(minutes=window_began),
+                )
+            )
+            connection.execute(
+                insert(AuditRecord).values(
+                    actor="cli",
+                    action=name,
+                    target="t",
+                    created_at=func.now() - timedelta(days=recorded),
+                )
+            )
+    for delete_old, column, kept in (
+        (delete_sessions, AdminSession.token_hash, b"new"),
+        (delete_sign_in_counters, LoginThrottle.key, "new"),
+        (delete_audit_records, AuditRecord.action, "new"),
+    ):
+        assert delete_old(engine) == 1
+        assert names(engine, column) == {kept}
+        assert delete_old(engine) == 0
+
+
+def test_the_scheduler_deletes_every_kind_of_old_record(
+    engine: Engine, add_job: AddJob, tmp_path: Path
+) -> None:
+    """The worker goes in the same turn as its last job."""
+    add_job(31)
+    with engine.begin() as connection:
+        connection.execute(update(Worker).values(stopped_at=func.now()))
+        connection.execute(
+            insert(AdminSession).values(
+                token_hash=b"t",
+                csrf_token="c",  # noqa: S106
+                password_fingerprint=b"p",
+                expires_at=func.now(),
+            )
+        )
+        connection.execute(
+            insert(LoginThrottle).values(
+                key="overall", attempts=9, window_started_at=func.now() - timedelta(hours=1)
+            )
+        )
+        connection.execute(
+            insert(AuditRecord).values(
+                actor="cli", action="a", target="t", created_at=func.now() - timedelta(days=400)
+            )
+        )
+    columns = (Job.id, Worker.id, AdminSession.token_hash, LoginThrottle.key, AuditRecord.id)
+    with scheduler(tmp_path / "log"):
+        wait_until(
+            lambda: not any(names(engine, column) for column in columns), "something was left"
+        )

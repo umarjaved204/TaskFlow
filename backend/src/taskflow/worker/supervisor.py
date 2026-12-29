@@ -4,10 +4,12 @@ import socket
 import time
 from collections.abc import Sequence
 from threading import Thread
+from typing import Any
 from uuid import UUID
 
 from redis import Redis, RedisError
-from sqlalchemy import Engine, func, insert, select, update
+from sqlalchemy import Engine, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from taskflow.db.models import Application, Queue, Worker
@@ -61,9 +63,7 @@ class Supervisor:
     def run(self) -> None:
         with self._engine.begin() as connection:
             worker_id = connection.execute(
-                insert(Worker)
-                .values(host=socket.gethostname()[:255], slots=self._slots)
-                .returning(Worker.id)
+                insert(Worker).values(self._describe()).returning(Worker.id)
             ).scalar_one()
         with log_context(worker_id=worker_id):
             logger.info("Worker started", extra={"fields": {"slots": self._slots}})
@@ -106,17 +106,26 @@ class Supervisor:
             self._heartbeat.run(lambda: self._report(self._heartbeat_engine, worker_id))
 
     def _report(self, engine: Engine, worker_id: UUID, *, stopped: bool = False) -> None:
-        """Say that this worker is alive, and whether it is stopping or has stopped."""
-        change = update(Worker).where(Worker.id == worker_id).values(last_seen_at=func.now())
+        """Say that this worker is alive, and whether it is stopping or has stopped.
+
+        Adds the worker again if it was silent for so long that it has been deleted.
+        """
+        news: dict[str, Any] = {"last_seen_at": func.now()}
         if self._stopping:
-            change = change.values(stopping_at=func.coalesce(Worker.stopping_at, func.now()))
+            news["stopping_at"] = func.now()
         if stopped:
-            change = change.values(stopped_at=func.now())
+            news["stopped_at"] = func.now()
+        report = insert(Worker).values(id=worker_id, **self._describe(), **news)
+        if self._stopping:  # the first time counts
+            news["stopping_at"] = func.coalesce(Worker.stopping_at, func.now())
         try:
             with engine.begin() as connection:
-                connection.execute(change)
+                connection.execute(report.on_conflict_do_update(index_elements=["id"], set_=news))
         except SQLAlchemyError as error:
             logger.warning("Could not report the worker's status: %s", type(error).__name__)
+
+    def _describe(self) -> dict[str, Any]:
+        return {"host": socket.gethostname()[:255], "slots": self._slots}
 
     def _run_slot(self, worker_id: UUID) -> None:
         child = Child(self._modules, worker_id)

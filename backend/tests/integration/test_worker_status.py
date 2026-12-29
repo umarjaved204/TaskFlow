@@ -15,7 +15,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from redis import Redis
-from sqlalchemy import Engine, func, select, text, update
+from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from taskflow.broker import ready
@@ -161,6 +161,32 @@ def test_a_worker_that_was_silent_is_active_again(
         session.execute(update(Worker).values(last_seen_at=func.now() - timedelta(minutes=5)))
         assert [worker.state for worker in list_workers(session)] == ["dead"]
     eventually(lambda: summary(engine) == [("active", 0, 2)])
+
+
+def test_a_worker_that_was_deleted_adds_itself_again_and_runs_jobs(
+    engine: Engine,
+    redis: Redis,
+    supervisor: tuple[Supervisor, Thread],
+    queue_id: UUID,
+    add_jobs: AddJobs,
+) -> None:
+    eventually(lambda: len(workers(engine)) == 1)
+    before = workers(engine)[0]
+    with engine.begin() as connection:
+        connection.execute(delete(Worker))
+    add_jobs(engine, queue_id)
+    with engine.begin() as connection:
+        connection.execute(update(Job).values(task="echo"))
+    dispatch_batch(engine, redis)
+
+    def done() -> bool:
+        with engine.connect() as connection:
+            return connection.scalar(select(Job.status)) == "completed"
+
+    eventually(done)
+    [after] = workers(engine)
+    assert (after.id, after.host, after.slots) == (before.id, before.host, before.slots)
+    assert after.state == "active"
 
 
 def test_a_worker_is_busy_then_draining_then_stopped(

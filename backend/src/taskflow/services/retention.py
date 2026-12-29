@@ -1,13 +1,18 @@
 """Deletes what is no longer needed. The scheduler runs this every hour."""
 
 from datetime import timedelta
+from typing import Any
 
-from sqlalchemy import Engine, delete, func, select, text
+from sqlalchemy import ColumnElement, Engine, delete, exists, func, or_, select, text
+from sqlalchemy.orm import InstrumentedAttribute
 
-from taskflow.db.models import Job, JobAttempt
+from taskflow.db.models import AdminSession, AuditRecord, Job, JobAttempt, LoginThrottle, Worker
+from taskflow.services.login_throttle import WINDOW
+from taskflow.services.workers import LISTED_FOR
 
 BATCH_SIZE = 1000
 JOBS_TIMEOUT_MS = 60_000
+KEEP_AUDIT_RECORDS = timedelta(days=365)
 
 
 def delete_jobs(engine: Engine, keep: timedelta) -> int:
@@ -31,3 +36,43 @@ def delete_jobs(engine: Engine, keep: timedelta) -> int:
             connection.execute(delete(JobAttempt).where(JobAttempt.job_id.in_(old)))
             connection.execute(delete(Job).where(Job.id.in_(old)))
     return len(old)
+
+
+def delete_workers(engine: Engine) -> int:
+    """Delete workers that stopped or have long been silent, once their attempts are gone.
+
+    A silent one may only have been cut off. It adds itself again with its next sign of life.
+    """
+    return _delete(
+        engine,
+        Worker.id,
+        or_(Worker.stopped_at.is_not(None), Worker.last_seen_at < func.now() - LISTED_FOR)
+        & ~exists().where(JobAttempt.worker_id == Worker.id),
+    )
+
+
+def delete_sessions(engine: Engine) -> int:
+    return _delete(engine, AdminSession.token_hash, AdminSession.expires_at <= func.now())
+
+
+def delete_sign_in_counters(engine: Engine) -> int:
+    return _delete(
+        engine, LoginThrottle.key, LoginThrottle.window_started_at <= func.now() - WINDOW
+    )
+
+
+def delete_audit_records(engine: Engine) -> int:
+    return _delete(engine, AuditRecord.id, AuditRecord.created_at < func.now() - KEEP_AUDIT_RECORDS)
+
+
+def _delete(engine: Engine, key: InstrumentedAttribute[Any], is_old: ColumnElement[bool]) -> int:
+    """Delete one batch of old rows, passing over locked ones, and return how many there were."""
+    with engine.begin() as connection:
+        old = connection.scalars(
+            select(key).where(is_old).limit(BATCH_SIZE).with_for_update(skip_locked=True)
+        ).all()
+        if not old:
+            return 0
+        # Asks again whether they are old, now that they are locked: a worker may have started a
+        # job just before, and then deleting it would fail.
+        return connection.execute(delete(key.class_).where(key.in_(old), is_old)).rowcount

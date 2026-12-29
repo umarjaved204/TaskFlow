@@ -14,7 +14,13 @@ from taskflow.engine.promote import promote_batch
 from taskflow.engine.reap import reap_batch
 from taskflow.engine.reconcile import reconcile
 from taskflow.observability.logs import configure_logging
-from taskflow.services.retention import delete_jobs
+from taskflow.services.retention import (
+    delete_audit_records,
+    delete_jobs,
+    delete_sessions,
+    delete_sign_in_counters,
+    delete_workers,
+)
 
 SWEEP_SECONDS = 1.0
 RECONCILE_SECONDS = 30.0
@@ -51,7 +57,15 @@ if __name__ == "__main__":
     if settings.job_retention_days:
         keep = timedelta(days=settings.job_retention_days)
         cleaner = Loop(
-            {"Deleting old jobs": partial(delete_jobs, engine, keep)}, interval=CLEAN_SECONDS
+            {
+                "Deleting old jobs": partial(delete_jobs, engine, keep),
+                # After the jobs, whose attempts keep their workers.
+                "Deleting old workers": partial(delete_workers, engine),
+                "Deleting old sessions": partial(delete_sessions, engine),
+                "Deleting old sign-in counters": partial(delete_sign_in_counters, engine),
+                "Deleting old audit records": partial(delete_audit_records, engine),
+            },
+            interval=CLEAN_SECONDS,
         )
         cleaner.wake()  # or a scheduler that restarts every hour would never get to it
         Thread(target=cleaner.run, name="cleaner", daemon=True).start()

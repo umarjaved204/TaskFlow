@@ -259,7 +259,8 @@ class JobAttempt(Base):
 
     job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
     attempt: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
-    worker_id: Mapped[UUID] = mapped_column(ForeignKey("workers.id"))
+    # Indexed for deleting workers, which must not have attempts.
+    worker_id: Mapped[UUID] = mapped_column(ForeignKey("workers.id"), index=True)
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # the job's, when claimed
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Indexed for the statistics, which cover a period of time.
