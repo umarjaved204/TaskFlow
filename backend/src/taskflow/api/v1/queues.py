@@ -12,7 +12,7 @@ from taskflow.services import queues
 router = APIRouter(
     prefix="/queues",
     tags=["queues"],
-    responses={401: {"model": ErrorBody}, 422: {"model": ErrorBody}},
+    responses={status: {"model": ErrorBody} for status in (401, 422, 429)},
 )
 
 # Safe to use in a URL without escaping.

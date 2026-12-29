@@ -7,6 +7,7 @@ run a second one.
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -69,8 +70,8 @@ def scale(service: str, count: int) -> set[str]:
     return hosts
 
 
-@pytest.fixture(scope="module")
-def api() -> Iterator[Client]:
+@contextmanager
+def new_application() -> Iterator[Client]:
     """A client for a new application with a queue called "q"."""
     name = f"e2e-{uuid4()}"
     admin = ("exec", "-T", "api", "python", "-m", "taskflow.admin")
@@ -86,7 +87,20 @@ def api() -> Iterator[Client]:
             == 201
         )
         yield client
+
+
+@pytest.fixture(scope="module")
+def api() -> Iterator[Client]:
+    with new_application() as client:
+        yield client
     start_workers(1)
+
+
+@pytest.fixture
+def busy_api(api: Client) -> Iterator[Client]:
+    """For a test with hundreds of requests, which would use up the rate limit of the others."""
+    with new_application() as client:
+        yield client
 
 
 def create_queue(api: Client, name: str, **settings: object) -> None:
@@ -130,15 +144,15 @@ def test_a_flaky_job_succeeds_on_its_third_attempt(api: Client) -> None:
     assert [attempt["outcome"] for attempt in attempts] == ["failed", "failed", "completed"]
 
 
-def test_three_workers_run_300_jobs_once_each(api: Client) -> None:
+def test_three_workers_run_300_jobs_once_each(busy_api: Client) -> None:
     workers = start_workers(3)
     # Long enough that no worker can finish them all before the others join in.
-    ids = [submit(api, "sleep", {"seconds": 0.2}) for _ in range(300)]
-    jobs = [wait_for(api, job_id, "completed", "failed") for job_id in ids]
+    ids = [submit(busy_api, "sleep", {"seconds": 0.2}) for _ in range(300)]
+    jobs = [wait_for(busy_api, job_id, "completed", "failed") for job_id in ids]
     assert {job["status"] for job in jobs} == {"completed"}
     assert {job["result"]["ran_on"] for job in jobs} == workers
     for job_id in ids:
-        attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        attempts = busy_api.get(f"/jobs/{job_id}/attempts").json()["items"]
         assert [attempt["attempt"] for attempt in attempts] == [1]
 
 
@@ -301,41 +315,41 @@ def test_three_workers_respect_a_limit_of_two(api: Client, every_minute: datetim
     assert most == 2
 
 
-def test_a_queue_is_paused_with_jobs_waiting_and_resumed(api: Client) -> None:
+def test_a_queue_is_paused_with_jobs_waiting_and_resumed(busy_api: Client) -> None:
     start_workers(1)
-    create_queue(api, "pausing")
-    ids = [submit(api, "sleep", {"seconds": 1}, queue="pausing") for _ in range(24)]
+    create_queue(busy_api, "pausing")
+    ids = [submit(busy_api, "sleep", {"seconds": 1}, queue="pausing") for _ in range(24)]
 
     def statuses() -> list[str]:
-        return [api.get(f"/jobs/{job_id}").json()["status"] for job_id in ids]
+        return [busy_api.get(f"/jobs/{job_id}").json()["status"] for job_id in ids]
 
     eventually(lambda: "running" in statuses())
-    assert api.post("/queues/pausing/pause").status_code == 200
+    assert busy_api.post("/queues/pausing/pause").status_code == 200
     eventually(lambda: "running" not in statuses())  # those that ran may finish
     done = statuses().count("completed")
     assert 0 < done < 24
     time.sleep(3)
     assert statuses().count("completed") == done
     assert "running" not in statuses()
-    assert api.post("/queues/pausing/resume").status_code == 200
+    assert busy_api.post("/queues/pausing/resume").status_code == 200
     for job_id in ids:
-        assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
-        attempts = api.get(f"/jobs/{job_id}/attempts").json()["items"]
+        assert wait_for(busy_api, job_id, "completed", "failed")["status"] == "completed"
+        attempts = busy_api.get(f"/jobs/{job_id}/attempts").json()["items"]
         assert [attempt["attempt"] for attempt in attempts] == [1]
 
 
-def test_a_small_queue_finishes_while_a_large_one_is_busy(api: Client) -> None:
+def test_a_small_queue_finishes_while_a_large_one_is_busy(busy_api: Client) -> None:
     start_workers(1)
-    create_queue(api, "large")
-    create_queue(api, "small")
-    large = [submit(api, "sleep", {"seconds": 0.2}, queue="large") for _ in range(300)]
-    small = [submit(api, "sleep", {"seconds": 0.2}, queue="small") for _ in range(10)]
+    create_queue(busy_api, "large")
+    create_queue(busy_api, "small")
+    large = [submit(busy_api, "sleep", {"seconds": 0.2}, queue="large") for _ in range(300)]
+    small = [submit(busy_api, "sleep", {"seconds": 0.2}, queue="small") for _ in range(10)]
     for job_id in small:
-        assert wait_for(api, job_id, "completed", "failed")["status"] == "completed"
+        assert wait_for(busy_api, job_id, "completed", "failed")["status"] == "completed"
     # The best score comes first, so this is the last of the large queue's jobs to start.
-    assert api.get(f"/jobs/{large[-1]}").json()["status"] in ("pending", "queued")
+    assert busy_api.get(f"/jobs/{large[-1]}").json()["status"] in ("pending", "queued")
     for job_id in large:
-        wait_for(api, job_id, "completed")
+        wait_for(busy_api, job_id, "completed")
 
 
 def test_a_delayed_job_does_not_start_early(api: Client) -> None:

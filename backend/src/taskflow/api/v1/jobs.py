@@ -26,7 +26,7 @@ from taskflow.services import jobs
 router = APIRouter(
     prefix="/jobs",
     tags=["jobs"],
-    responses={status: {"model": ErrorBody} for status in (401, 404, 422)},
+    responses={status: {"model": ErrorBody} for status in (401, 404, 422, 429)},
 )
 
 

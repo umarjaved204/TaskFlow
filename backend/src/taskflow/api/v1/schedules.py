@@ -18,7 +18,7 @@ from taskflow.services import schedules
 router = APIRouter(
     prefix="/schedules",
     tags=["schedules"],
-    responses={status: {"model": ErrorBody} for status in (401, 404, 422)},
+    responses={status: {"model": ErrorBody} for status in (401, 404, 422, 429)},
 )
 
 Name = Annotated[str, Path(pattern=NAME_PATTERN)]

@@ -61,6 +61,9 @@ services:
       TASKFLOW_ADMIN_PASSWORD_HASH:
       TASKFLOW_DASHBOARD_ORIGINS:
       TASKFLOW_TRUSTED_PROXIES:
+      TASKFLOW_RATE_LIMIT_PER_MINUTE: ${TASKFLOW_RATE_LIMIT_PER_MINUTE:-1200}
+    # The name of a stopped Redis can take seconds to look up, and a request waits for that.
+    dns_opt: ["timeout:1", "attempts:1"]
     ports: ["127.0.0.1:8000:8000"]
     depends_on: &backend-depends-on
       migrate: { condition: service_completed_successfully }
