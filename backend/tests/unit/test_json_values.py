@@ -1,3 +1,5 @@
+import json
+import time
 from typing import Any
 
 import pytest
@@ -66,3 +68,36 @@ def test_the_size_limit_counts_utf8_bytes() -> None:
     for too_large in ("x" * (MAX_BYTES - 1), "é" * (MAX_BYTES // 2)):
         with pytest.raises(JsonTooLargeError):
             check_size(too_large)
+
+
+def test_a_value_as_deep_as_allowed_may_not_hold_another() -> None:
+    value = nested(MAX_DEPTH)
+    innermost = value
+    while innermost:
+        innermost = innermost[0]
+    innermost.append(1)
+    with pytest.raises(InvalidJsonError, match="64 levels"):
+        check_json(value)
+
+
+def test_backslashes_before_a_nul_do_not_hide_it() -> None:
+    check_json("\\\\u0000")
+    for hidden in ("\\\x00", "\\\\\x00", "\\u0000\x00"):
+        with pytest.raises(InvalidJsonError, match="NUL"):
+            check_json(hidden)
+
+
+def test_many_small_values_are_refused_about_as_fast_as_they_are_written() -> None:
+    """Looking at each of them in Python took 30 times as long, and every request waited."""
+    value: list[Any] = [[] for _ in range(340_000)]  # a megabyte on the wire
+
+    def seconds(refuse: bool) -> float:
+        started = time.perf_counter()
+        if refuse:
+            with pytest.raises(JsonTooLargeError):
+                check_json(value)
+        else:
+            json.dumps(value)
+        return time.perf_counter() - started
+
+    assert min(seconds(True) for _ in range(3)) < 8 * min(seconds(False) for _ in range(3))
