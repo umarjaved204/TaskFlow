@@ -71,6 +71,20 @@ def test_the_session_works_until_signing_out(client: TestClient) -> None:
     assert client.get(URL).status_code == 401
 
 
+def test_signing_in_is_recorded_with_the_address(client: TestClient, engine: Engine) -> None:
+    newest = text("SELECT id FROM audit_log ORDER BY id DESC LIMIT 1")
+    with engine.connect() as connection:
+        before = connection.scalar(newest)
+        sign_in(client, "wrong")
+        assert connection.scalar(newest) == before  # guesses would fill the log
+        sign_in(client)
+    [record] = client.get("/api/admin/v1/audit", params={"limit": 1}).json()["items"]
+    assert (record["actor"], record["action"], record["target"], record["application"]) == (
+        *("admin", "admin.sign_in", "address:testclient"),
+        None,
+    )
+
+
 def test_the_database_holds_no_session_token(client: TestClient, engine: Engine) -> None:
     sign_in(client)
     token = client.cookies["taskflow_admin"]

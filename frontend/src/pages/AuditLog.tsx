@@ -65,7 +65,7 @@ export function AuditLog() {
   return (
     <>
       <PageHeader title="Audit log">
-        Who changed what, newest first. Submitting a job is not recorded here.
+        Who changed what, and when the admin signed in, newest first. Submitting a job is not recorded here.
       </PageHeader>
       <div className="mb-6 flex">
         <Select
