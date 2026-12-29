@@ -64,6 +64,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_JOB_RETENTION_DAYS` | Scheduler | How long to keep finished jobs, default 30. At least 7, or 0 to delete [no old records](#deleting-old-records) of any kind |
 | `TASKFLOW_TASK_MODULES` | Worker | Required. The modules that contain handlers, separated by commas |
 | `TASKFLOW_WORKER_SLOTS` | Worker | Jobs run at the same time per worker process, default 4. Each slot is a Python process of its own |
+| `TASKFLOW_WORKER_QUEUES` | Worker | The only queues to serve, such as `shop/emails,shop/reports`. Default: every queue. See [Limiting a worker to queues](#limiting-a-worker-to-queues) |
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
 
 Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
@@ -477,7 +478,7 @@ Compose starts one worker, with the handlers in `backend/examples`. It mounts th
 
 To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
 
-- A worker serves every queue of every application that is neither [paused](#pausing-a-queue) nor [disabled](#disabling-an-application), and re-reads the list every 5 s.
+- Unless it is [limited to some queues](#limiting-a-worker-to-queues), a worker serves every queue of every application that is neither [paused](#pausing-a-queue) nor [disabled](#disabling-an-application), and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message and [whether to retry](#retries). It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
 - Error text is cut to a fixed length and cleaned of characters Postgres refuses, so recording a failure cannot fail itself.
 - Leases last 30 s and are renewed every 10 s by a thread with its own database connection (`taskflow/worker/lease.py`), so busy slots cannot delay it.
@@ -489,9 +490,32 @@ To run one outside Compose, use `uv run python -m taskflow.worker` from `backend
 - Without Compose, start containers with `docker run --init`. Otherwise a stop signal in the first second or so, while Python is starting, is ignored.
 - If a worker is killed or loses its lease, its job is [taken back](#lost-workers) once the lease expires.
 
+### Limiting a worker to queues
+
+`TASKFLOW_WORKER_QUEUES` keeps a worker free for certain queues, so that their jobs don't wait behind long ones from elsewhere. It holds the names of applications and queues, such as `shop/emails,shop/reports`. Without it, a worker serves every queue.
+
+In Compose, the setting in `.env` limits every worker. To keep the normal worker and add a limited one, create `docker-compose.override.yml` next to `docker-compose.yml` and run `docker compose up --detach`:
+
+```yaml
+services:
+  worker-emails:
+    extends:
+      file: docker-compose.yml
+      service: worker
+    environment:
+      TASKFLOW_WORKER_QUEUES: shop/emails
+```
+
+- The limit is one-sided: the normal worker still serves `shop/emails` too.
+- **A queue that no worker serves just waits**, without an error. This can happen once every worker is limited.
+- A limited worker also skips paused queues and disabled applications.
+- A queue that does not exist yet is logged once, and served within about 5 s of being created. So look for that line if a name may be misspelled.
+- If the setting cannot be read, the worker logs why and does not start. Commas always separate queues, and there must be one slash in each. Applications created before Stage 6 can have a comma or a slash in their name. They keep working, but cannot be named here. New ones cannot have such a name.
+- The Workers screen shows the queues of each worker.
+
 ### Worker status
 
-Each worker's row in `workers` holds its number of slots, a sign of life (`last_seen_at`), and when it began and finished stopping. `list_workers(...)` in `taskflow/services/workers.py` works out the rest when it is read, by the database clock:
+Each worker's row in `workers` holds its number of slots, the [queues it is limited to](#limiting-a-worker-to-queues), a sign of life (`last_seen_at`), and when it began and finished stopping. `list_workers(...)` in `taskflow/services/workers.py` works out the rest when it is read, by the database clock:
 
 | State | Meaning |
 |---|---|

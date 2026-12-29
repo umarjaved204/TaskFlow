@@ -47,7 +47,7 @@ These commands are for a POSIX shell; on Windows, use Git Bash. Compose starts o
    curl http://127.0.0.1:8000/api/v1/jobs/JOB_ID -H "Authorization: Bearer $KEY"
    ```
 
-To run more workers: `docker compose up --detach --scale worker=3`. To write your own tasks, see [Handlers](docs/DEVELOPMENT.md#handlers).
+To run more workers: `docker compose up --detach --scale worker=3`. To keep a worker free for certain queues, [limit it to them](docs/DEVELOPMENT.md#limiting-a-worker-to-queues). To write your own tasks, see [Handlers](docs/DEVELOPMENT.md#handlers).
 
 ## Decide when jobs run
 
