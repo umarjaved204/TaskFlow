@@ -56,6 +56,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
 | `TASKFLOW_MAX_SCHEDULES_PER_APPLICATION` | API | Default 100. Lowering it removes nothing; it only stops new schedules |
+| `TASKFLOW_RATE_LIMIT_PER_MINUTE` | API | Requests one application may send per minute, default 1200, or 0 for [no limit](#rate-limit) |
 | `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
 | `TASKFLOW_DASHBOARD_DIR` | API | The folder of the built dashboard. The image sets it. Without it, the API serves no dashboard |
@@ -292,14 +293,26 @@ A client that gets no answer to a submission cannot tell whether the job was cre
 - A unique index settles races. A request that meets another one with the same key waits until that one commits or rolls back. If the original job is being deleted at that moment, the request creates a new one.
 - This prevents duplicate jobs, not duplicate runs: a job can still [run more than once](#handlers).
 
+## Rate limit
+
+An application can send 1,200 requests a minute to `/api/v1`. After that it gets `429` with the code `too_many_requests`, and `Retry-After` says how many seconds are left until the next minute. `TASKFLOW_RATE_LIMIT_PER_MINUTE` changes the number for all applications, and 0 turns the limit off.
+
+- **Polling counts.** A client that asks for one job every second uses 60 of its 1,200 requests a minute. So do requests that are refused, for example with `422`.
+- All keys of an application share one count. Applications do not affect each other.
+- A refused submission stores nothing and does not use up its idempotency key, so the client can send the same request again.
+- The dashboard, its admin API and the health endpoints are not limited. Neither are requests with a wrong key: there is no application to count them for.
+- Redis holds one counter for each application and minute (`taskflow/broker/rate_limit.py`). Where two minutes meet, a client can briefly send up to twice the limit.
+- The limit protects the API from a client that sends too much. It is not a security control: **without Redis, every request passes.** If Redis hangs or stops, the requests of that moment wait a second or two for it, and then [none do](#dispatch) until it is back.
+
 ## Dispatch
 
 A new job is `pending` until its ID is in Redis, in the sorted set `taskflow:ready:<queue ID>`, ordered by [score](#priorities). `dispatch_batch(...)` in `taskflow/engine/dispatch.py` moves jobs there, up to 500 from each queue at a time, with one transaction per queue: lock the queue if it has a [limit](#concurrency-limits), lock the best `pending` rows, push their IDs, mark them `queued`, commit.
 
 - Keep the push before the mark. A crash in between only means the job is pushed again. The other way round, it could be `queued` without ever reaching Redis.
-- The API dispatches from its own thread after each submission, so a request never waits for Redis.
+- The API dispatches from its own thread after each submission, so a submission never waits for its own push.
+- When Redis fails, the API leaves it alone for 5 s at a time (`taskflow/broker/outage.py`). Dispatch and the [rate limit](#rate-limit) share this pause, so there is no failed push after every submission. Only the dispatcher tries again after a pause, and any request wakes it. A try can take seconds, so no request makes one.
 - The scheduler sweeps every second for anything missed. Compose starts one; running several is safe.
-- During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds.
+- During an outage, the API and the scheduler each log `Dispatch failed` once. They log `Dispatch works again` the next time a dispatch succeeds. The API also logs `Redis failed` and `Redis is back`.
 - The scheduler's tasks run in a `Loop` (`taskflow/engine/loop.py`). Each one fails on its own, so due jobs still become `pending` while Redis is down.
 
 ## Priorities
@@ -579,7 +592,7 @@ Every API error has the same shape. `code` is for programs, `message` is for peo
 {"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
 ```
 
-Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` or `schedule_limit_reached` for one too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` or `schedule_limit_reached` for one too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Too many requests are [`429`](#rate-limit). Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
 
 ## Health endpoints
 

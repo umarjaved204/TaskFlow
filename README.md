@@ -133,6 +133,6 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `POST /api/v1/schedules/{name}/pause`, `/resume` | Pause it, or carry on from now |
 | `DELETE /api/v1/schedules/{name}` | Delete it. Its jobs stay |
 
-A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. Errors share [one format](docs/DEVELOPMENT.md#errors).
+A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. An application can send [1,200 requests a minute](docs/DEVELOPMENT.md#rate-limit), and polling for a result counts too. After that it gets `429`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.
