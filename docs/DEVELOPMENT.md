@@ -19,13 +19,19 @@ CI runs the same commands.
 | `backend/` | `uv run pytest tests/unit` | Unit tests, no services needed |
 | `backend/` | `uv run pytest` | Unit and integration tests; needs `docker compose up --build --detach --wait` first |
 | `backend/` | `uv run pytest tests/e2e` | End-to-end tests of that running stack |
+| `backend/` | `uv audit --locked` | Look for known vulnerabilities in the dependencies. uv still calls this command experimental |
 | `frontend/` | `npm ci` | Install dependencies |
 | `frontend/` | `npm run lint` | Lint |
 | `frontend/` | `npm test` | Component tests |
 | `frontend/` | `npm run build` | Check types and build |
+| `frontend/` | `npm audit` | Look for known vulnerabilities in the dependencies |
 | `frontend/` | `npm run test:browser` | Browser tests of the running stack. See [Dashboard](#dashboard) |
 
 Integration tests drop and recreate their own database, `taskflow_test`. They never touch `taskflow`. In Redis they empty and use database 1; TaskFlow itself uses database 0.
+
+They use the [database roles](#database-roles): the API's code signs in as the API does, and a worker's as a worker does. The fixture `engine` is the superuser, for preparing tests and looking at results.
+
+In CI, the two checks for vulnerabilities have a job of their own. A new entry in a public list can make it fail without any change here.
 
 [Load tests](#load-tests) start a stack of their own and are not part of CI, whose machines vary too much.
 
@@ -36,7 +42,7 @@ End-to-end tests use the stack's real database. They stop, kill and pause its wo
 `uv run python load/run.py`, from `backend/`, measures how fast TaskFlow is and prints the results as Markdown. It takes about five minutes. To run only some of the measurements, name them: `submissions`, `throughput`, `waiting` or `limit`.
 
 - It starts a second stack, `taskflow-load`, with its own image, data, passwords and free ports, and removes it at the end. Only the image `taskflow-load` stays, so that the next start is quicker. The normal stack can keep running, but then shares the CPU. `.env` is not read.
-- The API rate limit is off in that stack.
+- The API rate limit is off in that stack, and the [job limit](#job-limit) is too high to be reached.
 - Every measurement runs three times. The results show the median, and the lowest and highest.
 - A run fails if work is lost: every accepted submission must be stored, every job must complete at the first try, and a limited queue must reach its limit and never be seen above it. That is checked ten times a second, so a shorter breach could be missed.
 - It also shows how much CPU each service used and what database sessions waited for. Watching this did not slow the API down measurably.
@@ -49,13 +55,16 @@ Settings come from environment variables, then from `.env` in the repository roo
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | Compose | Required; Compose refuses to start without them |
+| `POSTGRES_PASSWORD` | Compose | The superuser's password. Compose refuses to start unless this and the next four are set |
+| `POSTGRES_OWNER_PASSWORD`, `POSTGRES_APP_PASSWORD`, `POSTGRES_WORKER_PASSWORD` | Compose | One for each of the [database roles](#database-roles). All four `POSTGRES` passwords must be different |
+| `REDIS_PASSWORD` | Compose | The password of Redis |
 | `TASKFLOW_DATABASE_URL` | Backend | Required |
 | `TASKFLOW_REDIS_URL` | Backend | Required |
 | `TASKFLOW_API_HOST`, `TASKFLOW_API_PORT` | API | Listening address; default `127.0.0.1:8000`, and all interfaces in the container |
 | `TASKFLOW_API_THREADS` | API | Request threads per process, default 20. Each has a database connection, and the dispatcher has one more |
 | `TASKFLOW_MAX_QUEUES_PER_APPLICATION` | API | Default 20. Lowering it removes nothing; it only stops new queues |
 | `TASKFLOW_MAX_SCHEDULES_PER_APPLICATION` | API | Default 100. Lowering it removes nothing; it only stops new schedules |
+| `TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION` | API and scheduler | Default 10,000, or 0 for no limit. See [Job limit](#job-limit) |
 | `TASKFLOW_RATE_LIMIT_PER_MINUTE` | API | Requests one application may send per minute, default 1200, or 0 for [no limit](#rate-limit) |
 | `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
@@ -67,7 +76,39 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_WORKER_QUEUES` | Worker | The only queues to serve, such as `shop/emails,shop/reports`. Default: every queue. See [Limiting a worker to queues](#limiting-a-worker-to-queues) |
 | `TASKFLOW_SHUTDOWN_SECONDS` | Worker | How long a stopping worker lets its jobs run before it gives them back, default 330 |
 
-Postgres stores its password when the volume is first created. Changing `POSTGRES_PASSWORD` later does not change it in the database.
+The passwords of the three roles take effect at the next `docker compose up --detach`. The superuser's does not: Postgres stores it when the volume is first created. To change it, run this while Postgres is up, then put the same password in `.env`:
+
+```sh
+docker compose exec postgres psql -U taskflow -c '\password taskflow'
+```
+
+### Database roles
+
+| Role | Used by | May |
+|---|---|---|
+| `taskflow` | The service `roles`, and you | Everything: it is the superuser |
+| `taskflow_owner` | The service `migrate` | Change tables. It owns them |
+| `taskflow_app` | API and scheduler | Read and write every row |
+| `taskflow_worker` | Workers | Read applications, queues, jobs, attempts and workers. Record attempts and workers. Change only the columns that running a job needs |
+
+- `backend/roles.sql` creates the roles and sets their passwords, each time the stack starts. The migrations grant the rights, from `0031` on.
+- **A worker can still read and change the jobs of every application.** See [SECURITY.md](../SECURITY.md).
+- Apart from Postgres itself, only `roles` gets the superuser's password. It runs `psql` from the Postgres image and none of our code.
+- A migration that adds a table must grant rights on it, and one that lets a worker write another column must grant that. A test fails until each new table is decided on.
+- To lock a row, Postgres asks for the right to update some column of it. That is why a worker may update `created_at` in `queues`.
+- `TASKFLOW_DATABASE_URL` in `.env` signs in as the superuser. Only commands and tests on the host use it.
+
+### Containers
+
+The API, the scheduler and the workers run without root, without Linux capabilities and with at most 512 processes and threads in each container. They have no memory limit, because the right one depends on your handlers. To set one, add a `docker-compose.override.yml`:
+
+```yaml
+services:
+  worker:
+    mem_limit: 1g
+```
+
+If a handler goes over it, Linux kills a process in that container: either one child, whose job is then tried again, or the whole worker, which Compose restarts.
 
 ## Restarts
 
@@ -105,6 +146,7 @@ Clients send the key as `Authorization: Bearer <key>`.
 
 The `audit_log` table records who changed what: applications, API keys, queues and schedules, and jobs that were cancelled or retried. Submitting a job is not recorded, because the job is its own record.
 
+- Signing in to the dashboard is recorded too, as `admin.sign_in` with the address it came from. Wrong passwords are not, or anyone could fill the table. The API's log shows those requests.
 - `actor` is `cli` for the commands above, `api_key:<prefix>` for a request with a key and `admin` for the [admin API](#admin-api).
 - `settings` holds what was sent to create or change a queue or schedule, never a payload. It shows new values, not old ones.
 - `record(...)` in `taskflow/services/audit.py` adds the record in the transaction that makes the change, so there is never one without the other.
@@ -131,10 +173,11 @@ To turn it on:
 - An address gets 5 attempts in 15 minutes, and all addresses together get 100. Then sign-in answers `429`. Attempts are counted in Postgres before the password is checked. If they cannot be counted, nobody can sign in. A success clears the count of its address.
 - Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working. The setup [behind HTTPS](#behind-https) closes this gap.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
+- Hashes from before Stage 6 keep working, but guessing is three times as fast with them. Run `hash-password` again to get a stronger one, even for the same password.
 
 ### Behind HTTPS
 
-Except for an address on the same machine, browsers refuse the session cookie over plain HTTP. Compose therefore publishes the API only on `127.0.0.1`. To open it to others, leave that as it is and run a proxy with a certificate on the same machine. TaskFlow has had no security review yet, so keep it off the public internet until Stage 6.
+Except for an address on the same machine, browsers refuse the session cookie over plain HTTP. Compose therefore publishes the API only on `127.0.0.1`. To open it to others, leave that as it is and run a proxy with a certificate on the same machine. Read the known risks in [SECURITY.md](../SECURITY.md) first.
 
 1. Find the address that the proxy's requests come from. Through Docker's published port, that is the gateway of the Compose network:
 
@@ -153,14 +196,19 @@ Except for an address on the same machine, browsers refuse the session cookie ov
 4. Start the proxy. [Caddy](https://caddyserver.com) gets a public certificate by itself if the name points to this machine and the internet can reach it. On a private network, add `--internal-certs`, and make each device trust Caddy's own root certificate:
 
    ```sh
-   caddy reverse-proxy --from taskflow.example.com --to 127.0.0.1:8000
+   caddy reverse-proxy --from taskflow.example.com --to 127.0.0.1:8000 \
+     --header-down "Strict-Transport-Security: max-age=31536000"
    ```
+
+   The header makes browsers use only HTTPS for this name, for a year.
 
 - An origin is the scheme, the name and any port other than 443, without a slash at the end. If it is not in the list, signing in answers `403`. The list replaces the default, so add `http://127.0.0.1:8000` to keep that address working too.
 - `TASKFLOW_TRUSTED_PROXIES` makes the sign-in limit count each visitor and not the proxy. Without it, visitors still share one limit.
 - The proxy must overwrite the `X-Forwarded-For` header that a client sends, as Caddy does, or add to its end. Programs on this machine can reach port 8000 directly and invent an address. Never use `*`, which believes the first address in the header, and that one is the client's.
 - The gateway can change if the network is created again, for example after `docker compose down`. Check it if the limit seems to be shared again.
 - The proxy opens all of the API, not only the dashboard: `/api/v1`, `/docs` and `/readyz` too.
+- Requests without a valid key are not [limited](#rate-limit). If strangers can reach the proxy, let it limit the requests, the connections and the time for headers of each address. Caddy needs a plugin to limit requests.
+- Give TaskFlow a host name of its own. Browsers send the admin's cookie to every port of the same name.
 
 ## Dashboard
 
@@ -235,6 +283,7 @@ Every process logs one JSON object per line to stderr. To run the API on your ma
 - In a worker, every line about a job has `worker_id`, `job_id` and `attempt`, including what a handler logs through `logging`. Its `print` output does not. If a claim fails there is no `attempt` yet.
 - A handler's traceback goes to the log only. It is neither stored nor returned by the API.
 - Never log request headers, query strings, job payloads or API keys.
+- When Postgres refuses a row, its error repeats the row. `connect_postgres(...)` keeps only the main message of such an error, and Compose starts Postgres with `log_error_verbosity=terse`, so that payloads stay out of both logs.
 
 ## Migrations
 
@@ -245,6 +294,28 @@ Compose applies migrations before the API starts. To work on them, from `backend
 - Undo one: `uv run alembic downgrade -1`. This drops the data in whatever it removes.
 
 A test runs every migration up, down and up again, and fails if the models and migrations differ.
+
+### Upgrading
+
+1. Back up the database, as in step 2 for [0027](#upgrading-to-0027-and-0028).
+2. Get the newest base images, which have the latest security fixes, and start the new version:
+
+   ```sh
+   docker compose pull postgres redis roles
+   docker compose build --pull
+   docker compose up --detach --wait
+   ```
+
+### Upgrading to 0031
+
+This version gives each part of TaskFlow a [database role](#database-roles) of its own. The data stays where it is.
+
+1. Add `POSTGRES_OWNER_PASSWORD`, `POSTGRES_APP_PASSWORD` and `POSTGRES_WORKER_PASSWORD` to `.env`. All must be different, also from `POSTGRES_PASSWORD`. Until then, the new version refuses every `docker compose` command.
+2. Stop everything that uses the database and back it up, as in the first two steps for [0027](#upgrading-to-0027-and-0028).
+3. Start the new version: `docker compose up --build --detach --wait`
+4. Workers used to know the superuser's password. If you do not trust everything that ran in them, [change it](#configuration).
+
+An application with more than 10,000 unfinished jobs cannot submit any more until enough of them have ended. To allow more, set `TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION` first.
 
 ### Upgrading to 0027 and 0028
 
@@ -299,11 +370,37 @@ A client that gets no answer to a submission cannot tell whether the job was cre
 An application can send 1,200 requests a minute to `/api/v1`. After that it gets `429` with the code `too_many_requests`, and `Retry-After` says how many seconds are left until the next minute. `TASKFLOW_RATE_LIMIT_PER_MINUTE` changes the number for all applications, and 0 turns the limit off.
 
 - **Polling counts.** A client that asks for one job every second uses 60 of its 1,200 requests a minute. So do requests that are refused, for example with `422`.
+- **Large requests count as several**, because reading them takes the API longer: one more for every full 16 KB of the body. A 256 KB payload counts as 17, and the largest body, 1 MB, as 65. A body sent in chunks, without a `Content-Length`, always counts as 65. No request counts for more than the whole limit.
+- The API checks the key and counts the request before it reads the body. `KeyRoute` in `taskflow/api/auth.py` does this, and every `/api/v1` router needs it.
 - All keys of an application share one count. Applications do not affect each other.
 - A refused submission stores nothing and does not use up its idempotency key, so the client can send the same request again.
 - The dashboard, its admin API and the health endpoints are not limited. Neither are requests with a wrong key: there is no application to count them for.
 - Redis holds one counter for each application and minute (`taskflow/broker/rate_limit.py`). Where two minutes meet, a client can briefly send up to twice the limit.
 - The limit protects the API from a client that sends too much. It is not a security control: **without Redis, every request passes.** If Redis hangs or stops, the requests of that moment wait a second or two for it, and then [none do](#dispatch) until it is back.
+
+## Job limit
+
+An application can have 10,000 unfinished jobs: all that are not `completed`, `failed` or `cancelled`, so also those that wait for their time. `TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION` changes the number for all applications.
+
+- **Submitting** one more is refused with `409` and the code `job_limit_reached`. Nothing is stored and the idempotency key is not used up, so the client can send it again later.
+- **Sending a job again** with its idempotency key still returns the original job.
+- **Schedules** skip a run while the application is at the limit. The scheduler logs `Skipped a run: the application has too many unfinished jobs`. The schedule carries on with its next time, and the run is not made up for.
+- **Retrying** a failed job by hand always works, because it stores no new job.
+- Submissions do not wait for each other, so several at the same moment can end up slightly over the limit.
+
+### Disk space
+
+The limit does not cover finished jobs, which stay [30 days](#deleting-old-records) with their payloads, results and attempts. A full disk stops every application, so watch it:
+
+```sh
+docker compose exec postgres sh -c 'df -h $PGDATA'
+```
+
+To find out which application uses the space:
+
+```sh
+docker compose exec postgres psql -U taskflow -c "SELECT a.name, count(*), pg_size_pretty(sum(pg_column_size(j.*))) AS size FROM jobs j JOIN applications a ON a.id = j.application_id GROUP BY a.name ORDER BY sum(pg_column_size(j.*)) DESC"
+```
 
 ## Dispatch
 
@@ -355,6 +452,7 @@ A schedule holds a cron expression, a timezone and the job to run. Each time it 
 - When the clocks go forward, a run at a fixed time that does not exist that day happens right after the gap. When they go back, a run in the repeated hour happens once. If the minute or hour field starts with `*`, as in `*/15 * * * *`, the schedule follows elapsed time instead.
 - Known gap: where the clocks change by half an hour, which today is only Lord Howe Island, such an interval can miss one run on that day.
 - **Overlap.** If a run is due while an earlier job of the schedule is unfinished, in any state including `retrying`, that run is skipped and logged. Set `overlap` to `allow` to run both. Retrying a failed job by hand can still overlap a later run.
+- **Too many jobs.** At the [job limit](#job-limit), a run is skipped and logged as well.
 - **Late runs.** After downtime a schedule fires once, however many runs it missed. That job's `scheduled_for` is the first time that was missed, and its `ready_at` is when it was created, so it cannot jump the queue.
 - Jobs show the `schedule` that made them and the `scheduled_for` time. Handlers do not receive these.
 - `fire_batch(...)` in `taskflow/engine/fire.py` looks for due schedules every second. One transaction creates the job and sets the next time. With several schedulers, the first one locks the schedule and the others skip it. A unique index on the schedule and `scheduled_for` is a second guard.
@@ -476,7 +574,7 @@ There is no separate dead-letter queue. `GET /api/v1/jobs?status=failed` lists t
 
 Compose starts one worker, with the handlers in `backend/examples`. It mounts that folder instead of building it into the image, so restart the worker after changing a handler. For more workers, use `docker compose up --detach --scale worker=3`.
 
-To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set. Python must be able to import those modules.
+To run one outside Compose, use `uv run python -m taskflow.worker` from `backend/`, with `TASKFLOW_TASK_MODULES` set, and with `TASKFLOW_DATABASE_URL` set to the role `taskflow_worker`: the URL in `.env` is the superuser's. Python must be able to import those modules.
 
 - Unless it is [limited to some queues](#limiting-a-worker-to-queues), a worker serves every queue of every application that is neither [paused](#pausing-a-queue) nor [disabled](#disabling-an-application), and re-reads the list every 5 s.
 - `finish(...)` in `taskflow/engine/finish.py` stores the result, or the error type and message and [whether to retry](#retries). It requires the job to be `running` with the same `attempt`, so a worker that has lost a job changes nothing.
@@ -616,7 +714,7 @@ Every API error has the same shape. `code` is for programs, `message` is for peo
 {"error": {"code": "validation_failed", "message": "The request is not valid.", "details": [{"field": "body.name", "message": "Field required"}]}}
 ```
 
-Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached` or `schedule_limit_reached` for one too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Too many requests are [`429`](#rate-limit). Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
+Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is `conflict` for a name that is taken and `queue_limit_reached`, `schedule_limit_reached` or [`job_limit_reached`](#job-limit) for one too many. An idempotency key sent with a different body is `422` with the code `idempotency_key_reused`. Too many requests are [`429`](#rate-limit). A body over 1 MB is `413`, or over 16 KB for the admin API, and one that takes longer than 30 s to arrive is `408`. An answer that comes before the end of the body closes the connection. Something that belongs to another application is "not found", so a caller can't learn that it exists. `/readyz` keeps its own body.
 
 ## Health endpoints
 

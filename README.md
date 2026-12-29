@@ -2,7 +2,7 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 5 of 6 (the dashboard) is built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. One admin can see and run all of it from a browser. It has not been load tested and has had no security review yet; both come in Stage 6.
+**Status: Stage 6 of 6 (ready for production) is being built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. One admin can see and run all of it from a browser. Its author has reviewed its security, but nobody independent has: see [SECURITY.md](SECURITY.md).
 
 | Part | Technology |
 |---|---|
@@ -15,7 +15,7 @@ A distributed background job processing platform: applications submit jobs over 
 
 You need Docker with Compose.
 
-1. Copy `.env.example` to `.env` and set both passwords, using only letters and digits.
+1. Copy `.env.example` to `.env` and set its five passwords, each to a different one. Use only letters and digits.
 2. Start it: `docker compose up --build --detach --wait`
 3. Check it: open <http://127.0.0.1:8000/readyz>. API docs are at <http://127.0.0.1:8000/docs>.
 4. To use the dashboard at <http://127.0.0.1:8000>, [set its password](docs/DEVELOPMENT.md#admin-sign-in).
@@ -100,7 +100,7 @@ Open <http://127.0.0.1:8000> and sign in with [the password you set](docs/DEVELO
 | Analytics | Runs, failure rate, and waiting and running times over an hour, a day or a week |
 | Workers | Which workers are alive, and the jobs each one is running |
 | Applications | Create an application, manage its API keys, or [disable it](docs/DEVELOPMENT.md#disabling-an-application) |
-| Audit log | Who changed what, and when |
+| Audit log | Who changed what and when, and when the admin signed in |
 | Jobs | One application's jobs, by queue and state |
 | Job | Its payload, its result or error, and every attempt. Cancel or retry it here |
 | Failed jobs | Jobs that will not be tried again by themselves, with a button to retry them |
@@ -133,6 +133,6 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 | `POST /api/v1/schedules/{name}/pause`, `/resume` | Pause it, or carry on from now |
 | `DELETE /api/v1/schedules/{name}` | Delete it. Its jobs stay |
 
-A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. An application can send [1,200 requests a minute](docs/DEVELOPMENT.md#rate-limit), and polling for a result counts too. After that it gets `429`. Errors share [one format](docs/DEVELOPMENT.md#errors).
+A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. An application can send [1,200 requests a minute](docs/DEVELOPMENT.md#rate-limit), where large ones count as several and polling for a result counts too. After that it gets `429`. It can have [10,000 unfinished jobs](docs/DEVELOPMENT.md#job-limit), and after that new ones get `409`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.
