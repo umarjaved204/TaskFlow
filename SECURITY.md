@@ -28,4 +28,4 @@ The author of the code reviewed and attacked it in December 2026, on throwaway s
 | **Other programs on the same host name can get the admin's cookie.** Browsers do not separate cookies by port. If you are signed in at `127.0.0.1:8000` and open a malicious page from another port of `127.0.0.1`, that program can act as the admin. | Give TaskFlow a host name of its own. On `localhost`, sign out when you are done |
 | **Without Redis there is no rate limit.** Jobs are still accepted then. | Limit requests in the proxy |
 | **Strangers can block sign-in for up to 15 minutes** if TaskFlow does not know its proxy, because all visitors then share five attempts. Open sessions keep working. | [Set the trusted proxy](docs/DEVELOPMENT.md#behind-https) |
-| **The images contain system packages with known vulnerabilities** that their makers have not fixed yet. | [Get new base images](docs/DEVELOPMENT.md#upgrading) at every upgrade |
+| **The images contain system packages with known vulnerabilities** that their makers have not fixed yet. | [Get new base images](docs/OPERATIONS.md#upgrading) at every upgrade |

@@ -53,7 +53,7 @@ class AuditRecordOut(BaseModel):
     actor: str
     action: str
     target: str
-    application_id: UUID | None = Field(description="Null on records from before Stage 5")
+    application_id: UUID | None = Field(description="Null on records from older versions")
     application: str | None = Field(description="The application's name")
     settings: Any = Field(description="What was sent to create or change the target, if anything")
     created_at: datetime

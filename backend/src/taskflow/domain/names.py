@@ -13,7 +13,7 @@ def clean_name(value: str) -> str:
 
 
 def clean_application_name(value: str) -> str:
-    """For new applications. Some from before Stage 6 have a name that this refuses."""
+    """For new applications. Some from older versions have a name that this refuses."""
     if "," in value or "/" in value:
         raise ValueError("must not contain a comma or a slash")  # see parse_queues
     return clean_name(value)

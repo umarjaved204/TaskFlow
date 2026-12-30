@@ -1,5 +1,7 @@
 # Development
 
+How TaskFlow works inside, how to configure it and how to change it. For the overall design, read [ARCHITECTURE.md](ARCHITECTURE.md) first. To run it, see [OPERATIONS.md](OPERATIONS.md).
+
 ## Tools
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.12 for you. On Windows, avoid bare `py` or `python`: they may start another version.
@@ -155,7 +157,7 @@ The `audit_log` table records who changed what: applications, API keys, queues a
 - `settings` holds what was sent to create or change a queue or schedule, never a payload. It shows new values, not old ones.
 - `record(...)` in `taskflow/services/audit.py` adds the record in the transaction that makes the change, so there is never one without the other.
 - A request that is refused, or that changes nothing, such as pausing a paused queue, leaves no record. A `PATCH` that sends a value the queue already has does leave one.
-- Records from before Stage 5 have no `application_id` and no `settings`.
+- Records from before migration `0024` have no `application_id` and no `settings`.
 - Records are [deleted](#deleting-old-records) after a year.
 - Any new route that changes something needs a record. A test compares the app's routes with a list and fails until the new one is added.
 
@@ -177,7 +179,7 @@ To turn it on:
 - An address gets 5 attempts in 15 minutes, and all addresses together get 100. Then sign-in answers `429`. Attempts are counted in Postgres before the password is checked. If they cannot be counted, nobody can sign in. A success clears the count of its address.
 - Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working. The setup [behind HTTPS](#behind-https) closes this gap.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
-- Hashes from before Stage 6 keep working, but guessing is three times as fast with them. Run `hash-password` again to get a stronger one, even for the same password.
+- Hashes that begin with `scrypt:32768:8:1:` were made by an older version. They keep working, but guessing is three times as fast with them. Run `hash-password` again to get a stronger one, even for the same password.
 
 ### Behind HTTPS
 
@@ -271,7 +273,7 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 
 - They count attempts, not jobs. A job that needs three tries counts three times.
 - The failure rate is failed ÷ (failed + completed). Released and cancelled attempts are in neither number, and their times do not count. Without any attempts there is no rate, which is not the same as 0%.
-- Waiting time is `started_at - ready_at`, and running time is `finished_at - started_at`. An attempt starts once its claim has the queue's lock, so waiting for other claims is waiting time. In attempts from before Stage 6 it counts as running time. An attempt whose worker was lost runs until its lease was taken back.
+- Waiting time is `started_at - ready_at`, and running time is `finished_at - started_at`. An attempt starts once its claim has the queue's lock, so waiting for other claims is waiting time. In attempts from older versions it counts as running time. An attempt whose worker was lost runs until its lease was taken back.
 - The buckets count back from now, so each covers the same length of time and the last one is never half empty. They do not start on the hour or at midnight.
 - Workers and slots are those of workers that are `active` or `draining`.
 - The overview never counts finished jobs, because that reads the whole table. `ix_jobs_unfinished` and `ix_job_attempts_finished_at` keep both queries quick, and a test checks that they are used.
@@ -291,57 +293,13 @@ Every process logs one JSON object per line to stderr. To run the API on your ma
 
 ## Migrations
 
-Compose applies migrations before the API starts. To work on them, from `backend/`:
+Compose applies migrations before the API starts. See [Upgrading](OPERATIONS.md#upgrading) for installations that are in use. To work on migrations, from `backend/`:
 
 - Create: `uv run alembic revision --autogenerate -m "add queues"`, then review the file
 - Apply: `uv run alembic upgrade head`
 - Undo one: `uv run alembic downgrade -1`. This drops the data in whatever it removes.
 
 A test runs every migration up, down and up again, and fails if the models and migrations differ.
-
-### Upgrading
-
-1. Back up the database, as in step 2 for [0027](#upgrading-to-0027-and-0028).
-2. Get the newest base images, which have the latest security fixes, and start the new version:
-
-   ```sh
-   docker compose pull postgres redis roles
-   docker compose build --pull
-   docker compose up --detach --wait
-   ```
-
-### Upgrading to 0031
-
-This version gives each part of TaskFlow a [database role](#database-roles) of its own. The data stays where it is.
-
-1. Add `POSTGRES_OWNER_PASSWORD`, `POSTGRES_APP_PASSWORD` and `POSTGRES_WORKER_PASSWORD` to `.env`. All must be different, also from `POSTGRES_PASSWORD`. Until then, the new version refuses every `docker compose` command.
-2. Stop everything that uses the database and back it up, as in the first two steps for [0027](#upgrading-to-0027-and-0028).
-3. Start the new version: `docker compose up --build --detach --wait`
-4. Workers used to know the superuser's password. If you do not trust everything that ran in them, [change it](#configuration).
-
-An application with more than 10,000 unfinished jobs cannot submit any more until enough of them have ended. To allow more, set `TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION` first.
-
-### Upgrading to 0027 and 0028
-
-Migration `0027` gives every finished job a finish time. Soon after the upgrade, the scheduler deletes the jobs that finished more than 30 days ago. To keep more, set `TASKFLOW_JOB_RETENTION_DAYS` in `.env` first.
-
-1. Stop everything that uses the database. An older worker cannot finish a job after the migration, because Postgres refuses a finished job without a finish time.
-
-   ```sh
-   docker compose stop api scheduler worker
-   ```
-
-2. Back up the database, outside the repository. The file contains all payloads and results.
-
-   ```sh
-   docker compose exec postgres pg_dump -U taskflow -Fc -f /tmp/taskflow.dump taskflow
-   docker compose cp postgres:/tmp/taskflow.dump ../taskflow-before-0027.dump
-   docker compose exec postgres rm /tmp/taskflow.dump
-   ```
-
-3. Start the new version: `docker compose up --build --detach --wait`. The migration takes about a minute for each million finished jobs, and needs free disk space for a second copy of the `jobs` table.
-
-Undoing the migrations brings back no deleted jobs. Only the backup does.
 
 ## Job states
 
@@ -612,7 +570,7 @@ services:
 - **A queue that no worker serves just waits**, without an error. This can happen once every worker is limited.
 - A limited worker also skips paused queues and disabled applications.
 - A queue that does not exist yet is logged once, and served within about 5 s of being created. So look for that line if a name may be misspelled.
-- If the setting cannot be read, the worker logs why and does not start. Commas always separate queues, and there must be one slash in each. Applications created before Stage 6 can have a comma or a slash in their name. They keep working, but cannot be named here. New ones cannot have such a name.
+- If the setting cannot be read, the worker logs why and does not start. Commas always separate queues, and there must be one slash in each. Applications created by older versions can have a comma or a slash in their name. They keep working, but cannot be named here. New ones cannot have such a name.
 - The Workers screen shows the queues of each worker.
 
 ### Worker status
@@ -724,13 +682,3 @@ Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is
 
 - `/healthz`: the process is alive.
 - `/readyz`, which the dashboard's overview shows: `503` if Postgres is down. If only Redis is down it returns `200` with `degraded`, because submissions will still be accepted.
-
-## Requirements carried into later stages
-
-Agreed when the architecture was approved. Each needs a test.
-
-| Stage | Requirement | Test |
-|---|---|---|
-| 2 | A worker's lease deadline uses a monotonic clock, timed from when the renewal is **sent**, not when the reply arrives. Otherwise a slow reply makes the worker think it owns the job for longer than it does. | A delayed renewal reply does not extend the deadline; the child is killed on time |
-| 4 | A slot whose queues are all being skipped sleeps. It never calls `BZPOPMIN` with no keys, which is an error. | With every queue paused, the slot makes no Redis pop and does not spin |
-| 4 | A claim can be refused before the `queued` mark lands, while the job is still `pending`. | The job stays `pending`, is dispatched again later, and runs once |
