@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from taskflow.api.admin.auth import AdminRoute, CurrentAdmin, demo_allowed, limit_demo_analytics
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
+from taskflow.api.health import Readiness, check_services
 from taskflow.domain.states import JobStatus, WorkerState
 from taskflow.services import activity, audit, workers
 from taskflow.services.activity import Period
@@ -95,6 +96,14 @@ class AnalyticsOut(BaseModel):
 
     total: Stats
     buckets: list[Bucket] = Field(description="Equal parts of the period, oldest first")
+
+
+@router.get("/readiness")
+@demo_allowed
+def get_readiness(request: Request) -> Readiness:
+    """The same as /readyz, which a proxy may block. While Postgres is down, no session can be
+    checked, so every admin route answers 503."""
+    return check_services(request)
 
 
 @router.get("/overview")

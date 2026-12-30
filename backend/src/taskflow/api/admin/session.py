@@ -28,7 +28,8 @@ class SignInRoute(CheckedRoute):
 
     @staticmethod
     async def check(request: Request) -> None:
-        check_origin(request)
+        if request.method != "GET":  # browsers then send no origin
+            check_origin(request)
 
 
 # Apart from the rest, because these are the only admin routes that work without a session.
@@ -109,6 +110,17 @@ def sign_in(request: Request, response: Response, body: SignIn) -> SessionOut:
     logger.info("Admin signed in", extra={"fields": {"address": address}})
     _set_cookie(response, token, admin_sessions.LIFETIME)
     return result
+
+
+class DemoOut(BaseModel):
+    available: bool
+
+
+@sign_in_router.get("/demo")
+def get_demo(request: Request) -> DemoOut:
+    """Whether a demo can be started. For the sign-in page, so it needs no session."""
+    state = request.app.state
+    return DemoOut(available=state.settings.demo and state.admin_password is not None)
 
 
 @sign_in_router.post(

@@ -1,15 +1,19 @@
+import logging
 from collections.abc import Callable
 from hmac import compare_digest
 from typing import Annotated, Any
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from taskflow.api.auth import limit_requests
 from taskflow.api.checked_route import CheckedRoute
 from taskflow.db.models import AdminSession
 from taskflow.services.admin_sessions import find_session
+
+logger = logging.getLogger(__name__)
 
 COOKIE = "taskflow_admin"
 
@@ -58,8 +62,12 @@ def require_admin(
     password = request.app.state.admin_password
     found = None
     if token is not None and password is not None:
-        with Session(request.app.state.engine) as session:
-            found = find_session(session, token, password)
+        try:
+            with Session(request.app.state.engine) as session:
+                found = find_session(session, token, password)
+        except OperationalError as error:
+            logger.warning("A session could not be checked: %s", type(error).__name__)
+            raise HTTPException(503, "Postgres is not reachable.") from error
     if found is None or (found.read_only and not request.app.state.settings.demo):
         raise HTTPException(401, "Sign in first.")
     if request.method not in ("GET", "HEAD"):

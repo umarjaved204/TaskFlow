@@ -26,6 +26,13 @@ def healthz() -> dict[str, str]:
 @router.get("/readyz", responses={503: {"model": Readiness}})
 def readyz(request: Request, response: Response) -> Readiness:
     """Postgres is required. Without Redis the API still accepts work, so it is only degraded."""
+    found = check_services(request)
+    if found.postgres == "down":
+        response.status_code = 503
+    return found
+
+
+def check_services(request: Request) -> Readiness:
     postgres_up = redis_up = True
     try:
         with request.app.state.engine.connect() as connection:
@@ -39,8 +46,6 @@ def readyz(request: Request, response: Response) -> Readiness:
         redis_up = False
         logger.warning("Redis is not reachable: %s", type(error).__name__)
 
-    if not postgres_up:
-        response.status_code = 503
     return Readiness(
         status="unavailable" if not postgres_up else "ready" if redis_up else "degraded",
         postgres="up" if postgres_up else "down",

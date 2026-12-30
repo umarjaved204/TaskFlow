@@ -26,10 +26,12 @@ SESSION = f"{ADMIN}/session"
 DEMO = f"{SESSION}/demo"
 ORIGIN = {"Origin": "http://localhost:8000"}
 APP = f"{ADMIN}/applications/{{application_id}}"
+PUBLIC = {("post", SESSION), ("get", DEMO), ("post", DEMO)}
 # Everything that a demo may do. Changing this list is a decision about what strangers can see.
 ALLOWED = {
     ("get", SESSION),
     ("delete", SESSION),
+    ("get", f"{ADMIN}/readiness"),
     ("get", f"{ADMIN}/overview"),
     ("get", f"{ADMIN}/analytics"),
     ("get", f"{ADMIN}/workers"),
@@ -138,8 +140,7 @@ def test_every_admin_route_is_refused_unless_it_is_on_the_list(
         (method, path)
         for path, methods in demo.get("/openapi.json").json()["paths"].items()
         for method in methods
-        if path.startswith("/api/admin/")
-        and (method, path) not in {("post", SESSION), ("post", DEMO)}
+        if path.startswith("/api/admin/") and (method, path) not in PUBLIC
     }
     assert routes >= ALLOWED
     refused = routes - ALLOWED
@@ -194,6 +195,7 @@ def test_a_demo_lasts_an_hour_and_leaves_no_audit_record(
     count = text("SELECT count(*) FROM audit_log")
     with engine.connect() as connection:
         before = connection.scalar(count)
+    assert client.get(DEMO).json() == {"available": True}  # the sign-in page asks this first
     started = start(client)
     assert started.status_code == 201
     assert started.json()["read_only"] is True
@@ -215,6 +217,7 @@ def test_without_the_setting_there_is_no_demo_and_open_ones_end(
         off.cookies.update(dict(demo.cookies))
         assert off.get(SESSION).status_code == 401
         assert off.post(DEMO, headers=ORIGIN).status_code == 404
+        assert off.get(DEMO).json() == {"available": False}
 
 
 def test_a_demo_needs_the_origin_and_an_admin_password(
@@ -225,6 +228,7 @@ def test_a_demo_needs_the_origin_and_an_admin_password(
     monkeypatch.setenv("TASKFLOW_ADMIN_PASSWORD_HASH", "")
     with TestClient(create_app(), base_url="https://testserver") as without:
         assert without.post(DEMO, headers=ORIGIN).status_code == 503
+        assert without.get(DEMO).json() == {"available": False}
 
 
 def test_demos_are_limited_apart_from_signing_in(client: TestClient, engine: Engine) -> None:
