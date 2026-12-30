@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from types import TracebackType
 from typing import Any, LiteralString, Self
+from uuid import UUID
 
 import psycopg
 from psycopg.conninfo import make_conninfo
@@ -35,8 +36,11 @@ def run(*command: str, env: dict[str, str] | None = None) -> str:
 class Stack:
     """Starts everything but workers, with one application and its queues."""
 
-    def __init__(self, queues: dict[str, dict[str, object]]) -> None:
-        """Each queue has a name and the settings to create it with."""
+    def __init__(self, queues: dict[str, dict[str, object]], history: int = 0) -> None:
+        """Each queue has a name and the settings to create it with.
+
+        The history is how many finished jobs there are from the start, too young to be deleted.
+        """
         self._password = secrets.token_hex(16)
         self._env = {
             **os.environ,
@@ -49,6 +53,9 @@ class Stack:
             "REDIS_PASSWORD": self._password,
         }
         self._queues = queues
+        self._history = history
+        # Job IDs grow with time, so the jobs of the current run are those above this one.
+        self.since = UUID(int=0)
 
     def compose(self, *args: str) -> str:
         return run(*COMPOSE, *args, env=self._env)
@@ -100,6 +107,8 @@ class Stack:
                     """,
                     (name, settings.get("concurrency_limit")),
                 )
+        if self._history:
+            self.add_history(self._history, oldest=29, newest=1)
 
     def connect(self) -> psycopg.Connection[Any]:
         return psycopg.connect(self._database, autocommit=True)
@@ -108,11 +117,68 @@ class Stack:
         with self.connect() as connection:
             return connection.execute(sql, values).fetchall()
 
+    def start_run(self) -> None:
+        """Count only the jobs from now on."""
+        [(self.since,)] = self.query("SELECT uuidv7()")
+
     def clear(self) -> None:
-        """Remove all jobs, so that every run starts alike. No job may be running."""
+        """Remove all jobs but the history, so that runs start alike. No job may be running."""
         with self.connect() as connection:
-            connection.execute("TRUNCATE jobs, job_attempts")
+            connection.execute("DELETE FROM job_attempts WHERE job_id > %s", (self.since,))
+            connection.execute("DELETE FROM jobs WHERE id > %s", (self.since,))
+            connection.execute("VACUUM (INDEX_CLEANUP ON) jobs, job_attempts")
         self.compose("exec", "-T", "redis", "redis-cli", "FLUSHDB")
+
+    def add_history(self, count: int, *, oldest: int, newest: int) -> None:
+        """Completed jobs with one attempt each, which finished evenly between these days ago."""
+        with self.connect() as connection:
+            with connection.transaction():
+                [(worker,)] = connection.execute(
+                    "INSERT INTO workers (host, slots, stopped_at) VALUES ('old', 4, now())"
+                    " RETURNING id"
+                ).fetchall()
+                connection.execute(
+                    """
+                    WITH old AS (
+                        INSERT INTO jobs (id, application_id, queue_id, task, payload, status,
+                            timeout_seconds, max_retries, attempt, result, created_at, ready_at,
+                            finished_at)
+                        SELECT uuidv7(-age), q.application_id, q.id, 'hello', '{"name": "Ada"}',
+                            'completed', 60, 0, 1, '{"greeting": "Hello, Ada!"}', now() - age,
+                            now() - age, now() - age + interval '0.1 s'
+                        FROM (
+                            SELECT n, make_interval(
+                                secs => 86400 * (%s - (%s - %s) * n::float / %s)) AS age
+                            FROM generate_series(1, %s) n
+                        ) ages
+                        JOIN queues q ON q.name = (%s::text[])[1 + n %% %s]
+                        RETURNING id, ready_at, finished_at
+                    )
+                    INSERT INTO job_attempts (job_id, attempt, worker_id, ready_at, started_at,
+                        finished_at, outcome)
+                    SELECT id, 1, %s, ready_at, ready_at, finished_at, 'completed' FROM old
+                    """,
+                    (
+                        *(oldest, oldest, newest, count, count),
+                        *(list(self._queues), len(self._queues), worker),
+                    ),
+                )
+            # Or Postgres would do both during the measurements.
+            connection.execute("VACUUM (ANALYZE) jobs, job_attempts")
+            connection.execute("CHECKPOINT")
+        self.start_run()
+
+    def history(self) -> tuple[int, int]:
+        """How many finished jobs from before this run should stay, and how many should go."""
+        [(young, old)] = self.query(
+            """
+            SELECT count(*) FILTER (WHERE finished_at >= now() - interval '30 days'),
+                count(*) FILTER (WHERE finished_at < now() - interval '30 days')
+            FROM jobs WHERE id <= %s
+            """,
+            self.since,
+        )
+        return young, old
 
     def add_jobs(self, count: int, queues: list[str], task: str, payload: str) -> None:
         """Straight into Postgres, all at once, so that the API does not slow down the workers."""
@@ -136,9 +202,10 @@ class Stack:
                 """
                 SELECT count(*), count(*) FILTER (WHERE status = 'completed'),
                     count(*) FILTER (WHERE status IN ('completed', 'failed', 'cancelled')),
-                    (SELECT count(*) FROM job_attempts)
-                FROM jobs
-                """
+                    (SELECT count(*) FROM job_attempts WHERE job_id > %s)
+                FROM jobs WHERE id > %s
+                """,
+                *(self.since, self.since),
             )
             total, completed, ended, attempts = row
             if ended == total:
@@ -169,7 +236,8 @@ class Stack:
             [(slots,)] = self.query("SELECT sum(slots) FROM workers WHERE stopped_at IS NULL")
             [(busy,)] = self.query(
                 "SELECT count(DISTINCT worker_id) FROM job_attempts a JOIN workers w"
-                " ON w.id = a.worker_id WHERE w.stopped_at IS NULL"
+                " ON w.id = a.worker_id WHERE w.stopped_at IS NULL AND a.job_id > %s",
+                self.since,
             )
             if busy == count and slots:
                 break
