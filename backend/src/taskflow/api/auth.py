@@ -27,20 +27,18 @@ def _weight(request: Request) -> int:
     return 1 + min(size, MAX_BODY_BYTES) // BYTES_PER_REQUEST
 
 
-def _limit_requests(request: Request, application_id: UUID) -> None:
+def limit_requests(
+    request: Request, caller: object, limit: int, message: str, weight: int = 1
+) -> None:
     """Protects the API from clients that send too much. Without Redis, everything passes."""
     state = request.app.state
-    limit = state.settings.rate_limit_per_minute
-    if not limit:
-        return
     if state.outage.active:
         state.dispatcher.wake()  # it finds out when Redis is back
         return
     wait = 0
     with suppress(RedisError), state.outage.watch():
-        wait = count_request(state.redis, application_id, limit, _weight(request))
+        wait = count_request(state.redis, caller, limit, weight)
     if wait:
-        message = f"The application sent more than {limit} requests in this minute."
         raise HTTPException(429, message, headers={"Retry-After": str(wait)})
 
 
@@ -49,7 +47,10 @@ def _identify(request: Request, credentials: HTTPAuthorizationCredentials | None
         with Session(request.app.state.engine) as session:
             caller = authenticate(session, credentials.credentials)
         if caller is not None:
-            _limit_requests(request, caller.application_id)
+            if limit := request.app.state.settings.rate_limit_per_minute:
+                message = f"The application sent more than {limit} requests in this minute."
+                weight = _weight(request)
+                limit_requests(request, caller.application_id, limit, message, weight)
             return caller
     # One answer for every case, so a caller cannot tell a revoked key from an unknown one.
     raise HTTPException(401, "Invalid API key.", headers={"WWW-Authenticate": "Bearer"})
