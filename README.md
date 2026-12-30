@@ -2,7 +2,14 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-**Status: Stage 6 of 6 (ready for production) is being built.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart. Jobs can wait for a set time or repeat on a cron schedule, and queues can be paused and limited. One admin can see and run all of it from a browser. Its author has reviewed its security, but nobody independent has: see [SECURITY.md](SECURITY.md).
+![The Overview screen: running jobs, busy slots and the last hour](docs/images/overview.png)
+
+- **Jobs are not lost.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart.
+- **Jobs run when you want.** Now, at a set time, or again and again on a cron schedule. Queues can be paused and limited.
+- **You can see what happens.** One admin can see and run all of it from a browser.
+- **It is tested where it is hard.** The tests kill workers, freeze them and stop Redis while jobs run. A [load test](docs/LOAD_TEST.md) shows how fast it is, and what limits it.
+
+It is a personal project for one operator, not a hosted service. Its author has reviewed its security, but nobody independent has: see [SECURITY.md](SECURITY.md).
 
 | Part | Technology |
 |---|---|
@@ -94,6 +101,11 @@ To run more workers: `docker compose up --detach --scale worker=3`. To keep a wo
 
 Open <http://127.0.0.1:8000> and sign in with [the password you set](docs/DEVELOPMENT.md#admin-sign-in). There is one admin, who sees every application, including its payloads and results. The screens refresh every 2 seconds, and Analytics every 30.
 
+| | |
+|---|---|
+| ![The Jobs screen, with one application's jobs in several states](docs/images/jobs.png) | ![The page of one failed job, with its error and attempts](docs/images/job.png) |
+| ![The Analytics screen, with runs, failure rate and times](docs/images/analytics.png) | ![The Queues screen, with a paused and a limited queue](docs/images/queues.png) |
+
 | Screen | What it is for |
 |---|---|
 | Overview | What is happening now, how the last hour went, and whether Postgres and Redis are up |
@@ -135,4 +147,17 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 
 A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. An application can send [1,200 requests a minute](docs/DEVELOPMENT.md#rate-limit), where large ones count as several and polling for a result counts too. After that it gets `429`. It can have [10,000 unfinished jobs](docs/DEVELOPMENT.md#job-limit), and after that new ones get `409`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
-See [docs/LOAD_TEST.md](docs/LOAD_TEST.md) for how fast it is and how to make it faster, and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.
+## Documentation
+
+| Page | What is in it |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | How it is built and why, what happens when a part fails, and its limits |
+| [Operations](docs/OPERATIONS.md) | Backup and restore, upgrades, handling more jobs, and finding out what is wrong |
+| [Development](docs/DEVELOPMENT.md) | Every feature in detail, configuration, tests and migrations |
+| [Load test](docs/LOAD_TEST.md) | How fast it was on one laptop, and how to make it faster |
+| [Security](SECURITY.md) | Who is trusted, known risks, and how to report a vulnerability |
+| [Design system](DESIGN.md) | How the dashboard should look and behave |
+
+## License
+
+[MIT](LICENSE)
