@@ -1,6 +1,6 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useRef } from 'react'
-import { describe, queryClient, request, sessionQuery, type Session } from '../api'
+import { demoQuery, describe, queryClient, request, sessionQuery, type Session } from '../api'
 import { Button } from '../components/Button'
 import { Field } from '../components/Field'
 import { Logo } from '../components/Logo'
@@ -14,6 +14,12 @@ export function SignIn() {
       request<Session>('/session', { method: 'POST', body: { password } }),
     onSuccess: (session) => queryClient.setQueryData(sessionQuery.queryKey, session),
     onError: () => form.current?.querySelector('input')?.select(),
+  })
+
+  const demo = useQuery(demoQuery)
+  const startDemo = useMutation({
+    mutationFn: () => request<Session>('/session/demo', { method: 'POST' }),
+    onSuccess: (session) => queryClient.setQueryData(sessionQuery.queryKey, session),
   })
 
   return (
@@ -48,6 +54,24 @@ export function SignIn() {
           <Button type="submit" className="mt-4 w-full" disabled={signIn.isPending}>
             {signIn.isPending ? 'Signing in…' : 'Sign in'}
           </Button>
+          {demo.data?.available && (
+            <div className="mt-8 border-t border-border pt-6">
+              <p className="text-muted">No password? Look around. You cannot change anything.</p>
+              <Button
+                variant="secondary"
+                className="mt-4 w-full"
+                disabled={startDemo.isPending}
+                onClick={() => startDemo.mutate()}
+              >
+                {startDemo.isPending ? 'Opening…' : 'View demo'}
+              </Button>
+              {startDemo.isError && (
+                <p role="alert" className="mt-2 text-failed">
+                  {describe(startDemo.error)}
+                </p>
+              )}
+            </div>
+          )}
         </form>
       </div>
     </main>

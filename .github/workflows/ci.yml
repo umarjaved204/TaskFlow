@@ -78,6 +78,7 @@ jobs:
           docker compose build api
           hash=$(echo "$password" | docker compose run --rm --no-deps -T api python -m taskflow.admin hash-password)
           echo "TASKFLOW_ADMIN_PASSWORD_HASH=$hash" >> .env
+          echo "TASKFLOW_DEMO=true" >> .env
           echo "TASKFLOW_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
       - name: Start the stack and wait until it is healthy
         run: docker compose up --detach --wait

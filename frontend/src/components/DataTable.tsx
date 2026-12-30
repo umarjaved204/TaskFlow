@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useIsDemo } from '../demo'
 
 export type Column<T> = {
   label: string
@@ -6,7 +7,7 @@ export type Column<T> = {
   /** Left out on phones. The page of the row shows it. */
   wide?: boolean
   numeric?: boolean
-  /** Stays in sight at the right edge when the table scrolls sideways. */
+  /** Holds actions. Stays in sight when the table scrolls sideways, and is left out in the demo. */
   pinned?: boolean
 }
 
@@ -17,7 +18,9 @@ type Props<T> = {
   rowKey: (row: T) => string
 }
 
-export function DataTable<T>({ label, columns, rows, rowKey }: Props<T>) {
+export function DataTable<T>({ label, columns: all, rows, rowKey }: Props<T>) {
+  const isDemo = useIsDemo()
+  const columns = all.filter(({ pinned }) => !(pinned && isDemo))
   const look = ({ wide, numeric, pinned }: Column<T>) =>
     `border-b border-border px-2 first:pl-0 last:pr-0 md:px-3 ${wide ? 'hidden md:table-cell' : ''} ${
       numeric ? 'text-right whitespace-nowrap tabular-nums' : 'text-left'

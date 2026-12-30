@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { CircleCheck, CircleX } from 'lucide-react'
+import { CircleCheck, CircleHelp, CircleX } from 'lucide-react'
 import { overviewQuery, readinessQuery } from '../api'
 import { PageHeader } from '../components/PageHeader'
 import { StatTile } from '../components/StatTile'
@@ -60,7 +60,7 @@ export function Overview() {
             />
             <Service
               name="Redis"
-              up={redis === 'up'}
+              up={redis === null ? null : redis === 'up'}
               whenUp="Hands waiting jobs to workers."
               whenDown="Jobs are still accepted. They start once it is back."
             />
@@ -71,22 +71,22 @@ export function Overview() {
   )
 }
 
-type ServiceProps = { name: string; up: boolean; whenUp: string; whenDown: string }
+type ServiceProps = { name: string; up: boolean | null; whenUp: string; whenDown: string }
 
 function Service({ name, up, whenUp, whenDown }: ServiceProps) {
-  const Icon = up ? CircleCheck : CircleX
+  const Icon = up ? CircleCheck : up === null ? CircleHelp : CircleX
   return (
     <section className="rounded-card border border-border p-6">
       <h3 className="text-card">{name}</h3>
       <p
         className={`mt-3 flex items-center gap-2 font-display text-section font-semibold ${
-          up ? 'text-success' : 'text-failed'
+          up ? 'text-success' : up === null ? 'text-neutral' : 'text-failed'
         }`}
       >
         <Icon aria-hidden className="size-5" />
-        {up ? 'Up' : 'Down'}
+        {up ? 'Up' : up === null ? 'Unknown' : 'Down'}
       </p>
-      <p className="mt-1 text-muted">{up ? whenUp : whenDown}</p>
+      <p className="mt-1 text-muted">{up ? whenUp : up === null ? 'It cannot be checked while Postgres is down.' : whenDown}</p>
     </section>
   )
 }

@@ -22,10 +22,12 @@ import { Pager, PageRows, useView } from '../components/Pager'
 import { EmptyState, Loaded } from '../components/states'
 import { StatusBadge } from '../components/StatusBadge'
 import { Time } from '../components/Time'
+import { useIsDemo } from '../demo'
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: applicationsQuery.queryKey })
 
 export function Applications() {
+  const isDemo = useIsDemo()
   const applications = useQuery(applicationsQuery)
   const navigate = useNavigate()
   const [creating, setCreating] = useState(false)
@@ -72,12 +74,16 @@ export function Applications() {
   return (
     <>
       <PageHeader title="Applications">
-        Each one has its own queues, jobs, schedules and API keys. Open one to manage its keys.
+        {isDemo
+          ? 'Each one has its own queues, jobs and schedules.'
+          : 'Each one has its own queues, jobs, schedules and API keys. Open one to manage its keys.'}
       </PageHeader>
-      <Button className="mb-6" onClick={() => setCreating(true)}>
-        <Plus aria-hidden className="size-4" />
-        New application
-      </Button>
+      {!isDemo && (
+        <Button className="mb-6" onClick={() => setCreating(true)}>
+          <Plus aria-hidden className="size-4" />
+          New application
+        </Button>
+      )}
       <Loaded query={applications}>
         {(found) =>
           found.length ? (
@@ -148,8 +154,29 @@ function SwitchDialog({ application, onClose }: { application: Application; onCl
   )
 }
 
-/** One application with its API keys. */
 export function ApplicationPage() {
+  return useIsDemo() ? <DemoApplication /> : <ManagedApplication />
+}
+
+function DemoApplication() {
+  const { id, name, disabled_at } = useOutletContext<Application>()
+  return (
+    <>
+      <PageHeader title={name}>
+        <span className="font-mono text-code break-all">{id}</span>
+      </PageHeader>
+      <StatusBadge state={disabled_at ? 'disabled' : 'active'} />
+      <EmptyState icon={KeyRound} title="The demo does not show API keys">
+        <Link to="jobs" className="font-medium text-primary underline">
+          See its jobs
+        </Link>
+      </EmptyState>
+    </>
+  )
+}
+
+/** One application with its API keys. */
+function ManagedApplication() {
   const { applicationId = '' } = useParams()
   const application = useOutletContext<Application>()
   const view = useView()

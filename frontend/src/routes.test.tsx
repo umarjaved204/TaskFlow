@@ -157,36 +157,38 @@ test('applications beyond the first page are listed too', async () => {
   await waitFor(() => expect(picker().textContent).toBe('a-appb-app'))
 })
 
-test('the overview shows a 503 of the readiness check as data', async () => {
+test('the overview says that Postgres is down when the API cannot check the session', async () => {
   serve([app('a')], {
-    'GET /readyz': () =>
-      Response.json({ status: 'unavailable', postgres: 'down', redis: 'up' }, { status: 503 }),
+    'GET /api/admin/v1/readiness': () =>
+      refuse(503, 'Postgres is not reachable.'),
   })
   open('/')
   const postgres = await screen.findByRole('heading', { name: 'Postgres' })
   expect(postgres.parentElement?.textContent).toContain('Down')
-  expect(screen.getByRole('heading', { name: 'Redis' }).parentElement?.textContent).toContain('Up')
+  expect(screen.getByRole('heading', { name: 'Redis' }).parentElement?.textContent).toContain('Unknown')
 })
 
 test('if the API stops, the last data stays and is marked as out of date', async () => {
   const { answers } = serve([app('a')])
   open('/')
   await screen.findByRole('heading', { name: 'Postgres' })
-  const works = answers['GET /readyz']
-  answers['GET /readyz'] = () => Promise.reject(new TypeError('Failed to fetch'))
+  const works = answers['GET /api/admin/v1/readiness']
+  answers['GET /api/admin/v1/readiness'] = () => Promise.reject(new TypeError('Failed to fetch'))
   await refresh()
   expect(await screen.findByText('Out of date.')).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'Postgres' })).toBeTruthy()
-  if (works) answers['GET /readyz'] = works
+  if (works) answers['GET /api/admin/v1/readiness'] = works
   await refresh()
   await waitFor(() => expect(screen.queryByText('Out of date.')).toBeNull())
 })
 
 test('if nothing was ever loaded, there is an error with a way to try again', async () => {
-  const { answers } = serve([app('a')], { 'GET /readyz': () => new Response('', { status: 502 }) })
+  const { answers } = serve([app('a')], {
+    'GET /api/admin/v1/readiness': () => Promise.reject(new TypeError('Failed to fetch')),
+  })
   open('/')
   expect((await screen.findByRole('alert')).textContent).toBe('The API is not reachable.')
-  answers['GET /readyz'] = () => Response.json(READY)
+  answers['GET /api/admin/v1/readiness'] = () => Response.json(READY)
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   expect(await screen.findByRole('heading', { name: 'Postgres' })).toBeTruthy()
 })
@@ -194,7 +196,7 @@ test('if nothing was ever loaded, there is an error with a way to try again', as
 test('it polls every 2 seconds, but not while the tab is hidden', async () => {
   vi.useFakeTimers()
   const { fetch } = serve([app('a')])
-  const polls = () => fetch.mock.calls.filter(([url]) => url === '/readyz').length
+  const polls = () => fetch.mock.calls.filter(([url]) => url === '/api/admin/v1/readiness').length
   open('/')
   await act(() => vi.advanceTimersByTimeAsync(100))
   expect(polls()).toBe(1)

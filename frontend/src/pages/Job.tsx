@@ -10,6 +10,7 @@ import { PageHeader } from '../components/PageHeader'
 import { EmptyState, Loaded } from '../components/states'
 import { StatusBadge } from '../components/StatusBadge'
 import { Time } from '../components/Time'
+import { useIsDemo } from '../demo'
 import { between, duration } from '../format'
 import { REASONS, RetryDialog, shownState } from './job-parts'
 
@@ -41,6 +42,7 @@ export function JobPage() {
 type DetailsProps = { job: Job; attempts: Attempt[]; applicationId: string; now: number }
 
 function Details({ job, attempts, applicationId, now }: DetailsProps) {
+  const isDemo = useIsDemo()
   const [asking, setAsking] = useState<'cancel' | 'retry'>()
   const state = shownState(job)
   const ended = ENDED.includes(job.status)
@@ -52,12 +54,14 @@ function Details({ job, attempts, applicationId, now }: DetailsProps) {
         <div role="status">
           <StatusBadge state={state} />
         </div>
-        {!ended && state !== 'stopping' && (
+        {!isDemo && !ended && state !== 'stopping' && (
           <Button variant="secondary" onClick={() => setAsking('cancel')}>
             Cancel job
           </Button>
         )}
-        {job.status === 'failed' && <Button onClick={() => setAsking('retry')}>Retry job</Button>}
+        {!isDemo && job.status === 'failed' && (
+          <Button onClick={() => setAsking('retry')}>Retry job</Button>
+        )}
       </div>
       {state === 'stopping' && (
         <p className="flex items-start gap-2 rounded-input bg-warning-bg px-4 py-3 text-warning">

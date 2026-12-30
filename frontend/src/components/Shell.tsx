@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { LogOut, Menu, X, type LucideIcon } from 'lucide-react'
+import { Eye, LogOut, Menu, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router'
 import { applicationsQuery, describe, endSession, request, type Application } from '../api'
+import { useIsDemo } from '../demo'
 import { APPLICATION_SCREENS, GLOBAL_SCREENS } from '../screens'
 import { Button } from './Button'
 import { Logo } from './Logo'
@@ -31,6 +32,7 @@ export type ShellContext = { application?: Application }
 
 export function Shell() {
   const { data: applications, isError } = useQuery(applicationsQuery)
+  const isDemo = useIsDemo()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const match = useMatch('/applications/:applicationId/*')
@@ -87,7 +89,7 @@ export function Shell() {
               <li aria-hidden>/</li>
               {match && !section ? (
                 <li aria-current="page" className="whitespace-nowrap text-text">
-                  API keys
+                  {isDemo ? 'Application' : 'API keys'}
                 </li>
               ) : item && screen ? (
                 <li>
@@ -111,6 +113,15 @@ export function Shell() {
           <SignOut />
         </header>
         <main id="content" tabIndex={-1} className="mx-auto max-w-[1440px] p-4 outline-none md:p-6 lg:p-8">
+          {isDemo && (
+            <p className="mb-6 flex items-start gap-2 rounded-input bg-neutral-bg px-4 py-3 text-neutral">
+              <Eye aria-hidden className="mt-0.5 size-4 shrink-0" />
+              <span>
+                <strong>Read-only demo.</strong> The jobs are samples, submitted by a script and run
+                by real workers.
+              </span>
+            </p>
+          )}
           <Outlet context={{ application } satisfies ShellContext} />
         </main>
       </div>
@@ -121,6 +132,7 @@ export function Shell() {
 /** On tablets, compact shows only the icons. */
 function Navigation({ application, compact }: { application?: Application; compact?: boolean }) {
   const wide = compact ? 'sr-only lg:not-sr-only' : ''
+  const isDemo = useIsDemo()
 
   function item(to: string, label: string, Icon: LucideIcon) {
     return (
@@ -170,7 +182,9 @@ function Navigation({ application, compact }: { application?: Application; compa
       </Link>
       {group(
         'All applications',
-        GLOBAL_SCREENS.map(({ path, label, icon }) => item(path, label, icon)),
+        GLOBAL_SCREENS.filter(({ path }) => !(isDemo && path === '/audit')).map(
+          ({ path, label, icon }) => item(path, label, icon),
+        ),
       )}
       {group(
         application?.name ?? 'One application',

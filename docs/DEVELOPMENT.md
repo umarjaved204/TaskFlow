@@ -188,12 +188,19 @@ With `TASKFLOW_DEMO=true`, `POST /api/admin/v1/session/demo` starts a session wi
 
 - **A demo can change nothing.** It may only do what has the mark `@demo_allowed` in `taskflow/api/admin/`. Every other admin route answers `403`, also a new one that nobody has thought about. `require_admin(...)` checks this.
 - It cannot see the audit log or the list of API keys.
+- The sign-in page asks `GET /api/admin/v1/session/demo` whether to offer the demo. In a demo, `useIsDemo()` hides what the API would refuse. Every table leaves out its `pinned` column by itself. Any other button that changes something must ask `useIsDemo()`.
 - `test_demo.py` compares the marks with a list, and tries every admin route. To show visitors something new, add the mark and change the list.
 - A demo lasts an hour. Turning the setting off ends all of them, and so does a new admin password.
 - An address can start 10 in 15 minutes, and all addresses together 100. This is counted apart from sign-in attempts.
 - All demos share the analytics, which are worked out again after 30 seconds, by one request at a time. With 7 days of a job every 2 seconds (450,000 attempts), a week took 2 seconds on one laptop. Without sharing, 10 such requests at once all timed out on two CPU cores.
 - An address can send 600 requests a minute, of which 10 for analytics. As for the [other limit](#rate-limit), Redis counts them, and without Redis every request passes.
 - Starting one is not in the audit log, or strangers could fill it.
+- `backend/examples/demo_jobs.py` keeps the demo busy: a job every 2 seconds, which succeed, fail for good, or succeed at the third attempt. It is an ordinary client with an API key, creates its own queues and schedule, and waits while 20 jobs are waiting. The workers need the example tasks, as in Compose. From `backend/`:
+
+  ```sh
+  TASKFLOW_DEMO_KEY=paste-the-key-here uv run python examples/demo_jobs.py
+  ```
+
 - Older versions don't know that these sessions are read-only. See [going back](OPERATIONS.md#going-back-to-before-0032) before you run one.
 
 ### Behind HTTPS
@@ -255,7 +262,7 @@ The browser tests need the stack's password, and Chromium from `npx playwright i
 TASKFLOW_ADMIN_PASSWORD=the-password npm run test:browser
 ```
 
-`e2e/every-screen.spec.ts` follows the data of one application through all ten screens. The other files test the screens in detail. A new screen needs a place in both.
+`e2e/demo.spec.ts` also needs `TASKFLOW_DEMO=true` in the stack, and starts one of the 10 demos that an address gets in 15 minutes. `e2e/every-screen.spec.ts` follows the data of one application through all ten screens. The other files test the screens in detail. A new screen needs a place in both.
 
 `TASKFLOW_URL` changes the address they use. Each run leaves behind a few applications named `browser-...`, and tries one wrong password. One test also starts a worker of its own with `docker compose run`, and kills it. For a stack with another name, set Compose's own variables, such as `COMPOSE_PROJECT_NAME`.
 
@@ -271,6 +278,7 @@ Routes under `/api/admin/v1`, for the dashboard. All of them need a [session](#a
 | `/applications/{id}/queues` | Read, change, pause and resume its queues. The list also counts the jobs that are `waiting` (`pending` or `queued`) and `running` |
 | `/applications/{id}/jobs` | Read, cancel and retry its jobs |
 | `/applications/{id}/schedules` | Read, pause, resume and delete its schedules |
+| `/readiness` | The same as [`/readyz`](#health-endpoints), for the dashboard |
 | `/overview` | [What is happening now](#activity), and how the last hour went |
 | `/analytics` | [Runs, failures and times](#activity) of the last `hour`, `day` or `week`, by `period` |
 | `/workers` | List the workers seen in the last 24 hours, with their [state, busy slots and running jobs](#worker-status) |
@@ -696,4 +704,6 @@ Services raise `NotFoundError` (`404`) or `ConflictError` (`409`). Its `code` is
 ## Health endpoints
 
 - `/healthz`: the process is alive.
-- `/readyz`, which the dashboard's overview shows: `503` if Postgres is down. If only Redis is down it returns `200` with `degraded`, because submissions will still be accepted.
+- `/readyz`: `503` if Postgres is down. If only Redis is down it returns `200` with `degraded`, because submissions will still be accepted.
+
+A proxy can block both from the internet. The dashboard reads `/api/admin/v1/readiness` instead. Without Postgres no session can be checked, so every admin route then answers `503`, and the overview shows Postgres as down and Redis as unknown.

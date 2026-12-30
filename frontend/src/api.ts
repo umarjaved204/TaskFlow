@@ -1,6 +1,7 @@
 import { MutationCache, QueryCache, QueryClient, queryOptions } from '@tanstack/react-query'
 
-export type Session = { csrf_token: string; expires_at: string }
+/** A read_only one belongs to a visitor of the demo. */
+export type Session = { csrf_token: string; expires_at: string; read_only: boolean }
 export type Application = {
   id: string
   name: string
@@ -10,7 +11,8 @@ export type Application = {
 export type Readiness = {
   status: 'ready' | 'degraded' | 'unavailable'
   postgres: 'up' | 'down'
-  redis: 'up' | 'down'
+  /** Null if the API could not tell. */
+  redis: 'up' | 'down' | null
 }
 export type QueueSettings = {
   default_timeout_seconds: number
@@ -213,6 +215,13 @@ export const sessionQuery = queryOptions({
   refetchInterval: (query) => (query.state.data === undefined ? POLL_MS : false),
 })
 
+/** Asked by the sign-in page. Unlike other queries, it is not repeated. */
+export const demoQuery = queryOptions({
+  queryKey: ['session', 'demo'],
+  queryFn: ({ signal }) => request<{ available: boolean }>('/session/demo', { signal }),
+  refetchInterval: false,
+})
+
 export const applicationsQuery = queryOptions({
   queryKey: ['applications'],
   queryFn: async ({ signal }) => {
@@ -319,9 +328,14 @@ export const analyticsQuery = (period: Period) =>
 export const readinessQuery = queryOptions({
   queryKey: ['readiness'],
   queryFn: async ({ signal }): Promise<Readiness> => {
-    const response = await fetch('/readyz', { signal: withTimeout(signal) })
-    // 503 also carries a readiness body: it means Postgres is down.
-    if (!response.ok && response.status !== 503) throw new Error(`HTTP ${response.status}`)
-    return response.json()
+    try {
+      return await request<Readiness>('/readiness', { signal })
+    } catch (error) {
+      // Without Postgres the API cannot check the session, and says only that.
+      if (error instanceof ApiError && error.status === 503) {
+        return { status: 'unavailable', postgres: 'down', redis: null }
+      }
+      throw error
+    }
   },
 })
