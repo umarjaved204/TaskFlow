@@ -148,7 +148,7 @@ def run_api(tmp_path: Path) -> Callable[..., AbstractContextManager[tuple[str, P
     @contextmanager
     def run(**env: str) -> Iterator[tuple[str, Path]]:
         with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
+            probe.bind(("127.0.0.1", int(env.get("TASKFLOW_API_PORT", 0))))
             port = probe.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         log = tmp_path / "server.log"
