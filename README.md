@@ -135,4 +135,4 @@ Send the key as `Authorization: Bearer <key>`. An application sees only its own 
 
 A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `failed` or `cancelled`. Finished jobs are [deleted after 30 days](docs/DEVELOPMENT.md#deleting-old-records), unless you change that. An application can send [1,200 requests a minute](docs/DEVELOPMENT.md#rate-limit), where large ones count as several and polling for a result counts too. After that it gets `429`. It can have [10,000 unfinished jobs](docs/DEVELOPMENT.md#job-limit), and after that new ones get `409`. Errors share [one format](docs/DEVELOPMENT.md#errors).
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.
+See [docs/LOAD_TEST.md](docs/LOAD_TEST.md) for how fast it is and how to make it faster, and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for tests, migrations and configuration.

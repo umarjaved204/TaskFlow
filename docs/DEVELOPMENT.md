@@ -39,14 +39,18 @@ End-to-end tests use the stack's real database. They stop, kill and pause its wo
 
 ## Load tests
 
-`uv run python load/run.py`, from `backend/`, measures how fast TaskFlow is and prints the results as Markdown. It takes about five minutes. To run only some of the measurements, name them: `submissions`, `throughput`, `waiting` or `limit`.
+`uv run python load/run.py`, from `backend/`, measures how fast TaskFlow is and prints the results as Markdown. It takes about ten minutes. To run only some of the measurements, name them: `submissions`, `throughput`, `waiting`, `limit` or `deletion`. The last published results are in [LOAD_TEST.md](LOAD_TEST.md).
+
+With `--history 1000000`, the table already holds that many finished jobs, too young to be deleted. A million take a few minutes to create. `deletion` compares running jobs with and without old ones being deleted meanwhile.
 
 - It starts a second stack, `taskflow-load`, with its own image, data, passwords and free ports, and removes it at the end. Only the image `taskflow-load` stays, so that the next start is quicker. The normal stack can keep running, but then shares the CPU. `.env` is not read.
 - The API rate limit is off in that stack, and the [job limit](#job-limit) is too high to be reached.
 - Every measurement runs three times. The results show the median, and the lowest and highest.
-- A run fails if work is lost: every accepted submission must be stored, every job must complete at the first try, and a limited queue must reach its limit and never be seen above it. That is checked ten times a second, so a shorter breach could be missed.
+- A run fails if work is lost: every accepted submission must be stored, every job must complete at the first try, and a limited queue must reach its limit and never be seen above it. That is checked ten times a second, so a shorter breach could be missed. `deletion` also fails unless exactly the old jobs are gone at the end.
 - It also shows how much CPU each service used and what database sessions waited for. Watching this did not slow the API down measurably.
 - Results depend on what else the machine is doing. To compare two versions, close other programs and run them right after each other, more than once. For small differences, run both stacks at the same time and take turns in short bursts.
+- The API is warmed up first, because its first requests after a start take several times longer.
+- Building the image asks Docker Hub about its base images if they are not stored locally. If that fails, `docker pull` the ones named in `backend/Dockerfile`.
 - Only one load test can run at a time. If one was killed, the next one prints the command that removes what it left.
 
 ## Configuration
