@@ -9,6 +9,7 @@ from taskflow.db.models import AdminSession
 from taskflow.domain.passwords import PasswordHash
 
 LIFETIME = timedelta(hours=12)
+DEMO_LIFETIME = timedelta(hours=1)
 
 
 def _hash(token: str) -> bytes:
@@ -16,7 +17,9 @@ def _hash(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
 
 
-def start_session(session: Session, password: PasswordHash) -> tuple[str, AdminSession]:
+def start_session(
+    session: Session, password: PasswordHash, *, read_only: bool = False
+) -> tuple[str, AdminSession]:
     """Return the token for the browser, which is stored nowhere else, and the new session."""
     session.execute(delete(AdminSession).where(AdminSession.expires_at <= func.now()))
     token = secrets.token_urlsafe(32)
@@ -24,7 +27,8 @@ def start_session(session: Session, password: PasswordHash) -> tuple[str, AdminS
         token_hash=_hash(token),
         csrf_token=secrets.token_urlsafe(32),
         password_fingerprint=password.fingerprint(),
-        expires_at=func.now() + LIFETIME,
+        read_only=read_only,
+        expires_at=func.now() + (DEMO_LIFETIME if read_only else LIFETIME),
     )
     session.add(started)
     session.flush()

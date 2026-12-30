@@ -100,6 +100,36 @@ To go back, use the old code again and [restore](#restoring) the backup from ste
 
 A new major version of Postgres can't read the old files. Never change `postgres:18-alpine` to another number without moving the data by backup and restore.
 
+### Going back to before 0032
+
+**Older versions would let a demo visitor act as the admin**, because they don't know that a session can be read-only. Delete those sessions before any older code starts. If you never set `TASKFLOW_DEMO`, there are none, but the steps are the same.
+
+1. While you still have the new code, stop everything that uses the database, and [back it up](#backups):
+
+   ```sh
+   docker compose stop api scheduler worker
+   ```
+
+2. Delete the demo sessions:
+
+   ```sh
+   docker compose exec postgres psql -U taskflow -c 'DELETE FROM admin_sessions WHERE read_only'
+   ```
+
+3. Undo the migration. This deletes them too, should step 2 have been skipped:
+
+   ```sh
+   docker compose run --rm migrate alembic downgrade 0031
+   ```
+
+4. Get the older code, then build and start it:
+
+   ```sh
+   docker compose up --build --detach --wait
+   ```
+
+Older code can't start on a database that is still at `0032`: its own migration step stops with `Can't locate revision`. A backup made at `0032` needs the same steps after you restore it.
+
 ### From before 0031
 
 This version gives each part of TaskFlow a [database role](DEVELOPMENT.md#database-roles) of its own.

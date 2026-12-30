@@ -33,6 +33,34 @@ def test_migrations_run_both_ways_and_match_the_models(database_url: str) -> Non
     assert table_names(database_url) == {*Base.metadata.tables, "alembic_version"}
 
 
+def test_going_back_deletes_demo_sessions_and_keeps_the_admins(database_url: str) -> None:
+    """Older code does not know read_only. It would let a demo visitor change everything."""
+    config = Config(Path(__file__).parents[2] / "alembic.ini")
+    engine = create_engine(database_url)
+    add = (
+        "INSERT INTO admin_sessions (token_hash, csrf_token, password_fingerprint, expires_at{})"
+        " VALUES (:token, 'c', 'f', now() + interval '1 hour'{})"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("TRUNCATE admin_sessions"))
+            for token, read_only in ((b"admin", "false"), (b"demo", "true")):
+                connection.execute(
+                    text(add.format(", read_only", f", {read_only}")), {"token": token}
+                )
+        command.downgrade(config, "0031")
+        with engine.begin() as connection:
+            tokens = connection.scalars(text("SELECT token_hash FROM admin_sessions")).all()
+            assert [bytes(token) for token in tokens] == [b"admin"]
+        command.upgrade(config, "head")
+        with engine.begin() as connection:
+            rows = connection.execute(text("SELECT token_hash, read_only FROM admin_sessions"))
+            assert [(bytes(row[0]), row[1]) for row in rows] == [(b"admin", False)]
+            connection.execute(text("TRUNCATE admin_sessions"))
+    finally:
+        engine.dispose()
+
+
 def test_retries_migration_keeps_jobs_in_every_state(database_url: str) -> None:
     config = Config(Path(__file__).parents[2] / "alembic.ini")
     engine = create_engine(database_url)

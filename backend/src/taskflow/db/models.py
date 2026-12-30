@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -298,6 +299,7 @@ class AdminSession(Base):
     csrf_token: Mapped[str] = mapped_column(String(43))  # useless without the session's cookie
     # Of the password hash that was set at sign-in. Setting another one ends the session.
     password_fingerprint: Mapped[bytes] = mapped_column(LargeBinary)
+    read_only: Mapped[bool] = mapped_column(server_default=false())  # a demo visitor's
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
