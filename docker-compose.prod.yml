@@ -1,0 +1,88 @@
+# Added to docker-compose.yml on a server that the internet can reach. Set this in its .env, so that
+# every command uses both files:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+# Only Caddy publishes ports.
+
+x-logging: &logging
+  # Without a limit, logs grow until the disk is full.
+  logging:
+    driver: local
+    options: { max-size: 10m, max-file: "5" }
+
+services:
+  postgres:
+    <<: *logging
+    ports: !reset []
+
+  redis:
+    <<: *logging
+    ports: !reset []
+
+  roles: *logging
+  migrate: *logging
+  scheduler: *logging
+
+  worker:
+    <<: *logging
+    scale: 2
+
+  api:
+    <<: *logging
+    ports: !reset []
+    environment:
+      TASKFLOW_DASHBOARD_ORIGINS: https://${TASKFLOW_DOMAIN:?set it in .env}
+      TASKFLOW_TRUSTED_PROXIES: 172.30.80.2
+    networks: [default, public]
+
+  caddy:
+    <<: *logging
+    image: caddy:2-alpine
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TASKFLOW_DOMAIN: ${TASKFLOW_DOMAIN:?set it in .env}
+    # Only IPv4. Docker would hide the address of an IPv6 visitor, and one visitor can have so many of
+    # them that a limit for each address means nothing.
+    ports: ["0.0.0.0:80:80", "0.0.0.0:443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # the certificate
+    networks:
+      public: { ipv4_address: 172.30.80.2 }
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Sends sample jobs, as any client would. It starts only with COMPOSE_PROFILES=demo.
+  demo:
+    <<: *logging
+    profiles: [demo]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: taskflow-backend
+    command: ["python", "/examples/demo_jobs.py"]
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    environment:
+      TASKFLOW_DEMO_URL: http://api:8000
+      TASKFLOW_DEMO_KEY:
+    volumes: ["./backend/examples:/examples:ro"]
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  # Only Caddy and the API, so Caddy cannot reach Postgres or Redis. The API believes the visitor's
+  # address only from Caddy. The other addresses come from the upper half, so none can take Caddy's.
+  public:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+          ip_range: 172.30.80.128/25
+
+volumes:
+  caddy-data:

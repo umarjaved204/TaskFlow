@@ -1,0 +1,34 @@
+# The public side of docker-compose.prod.yml. Everything a visitor sends arrives here first.
+{
+	admin off
+	servers {
+		# No HTTP/3, which would need a UDP port.
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+			write 1m
+			idle 2m
+		}
+	}
+}
+
+{$TASKFLOW_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Matched after decoding and cleaning up the address, and in any case. Under /api, only what the
+	# dashboard uses is open, so a new part of the API stays closed.
+	@hidden {
+		path /api /api/* /docs* /openapi.json* /readyz*
+		not path /api/admin/v1/*
+	}
+	respond @hidden 404
+
+	# As much as the admin API itself takes.
+	request_body {
+		max_size 16KiB
+	}
+
+	# Replaces any X-Forwarded-For that a visitor sends.
+	reverse_proxy api:8000
+}

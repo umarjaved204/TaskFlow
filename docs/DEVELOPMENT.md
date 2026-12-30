@@ -21,6 +21,7 @@ CI runs the same commands.
 | `backend/` | `uv run pytest tests/unit` | Unit tests, no services needed |
 | `backend/` | `uv run pytest` | Unit and integration tests; needs `docker compose up --build --detach --wait` first |
 | `backend/` | `uv run pytest tests/e2e` | End-to-end tests of that running stack |
+| `backend/` | `uv run pytest tests/public` | Tests of the [public server](#public-server) setup, on a stack of its own. Needs ports 80 and 443 to be free |
 | `backend/` | `uv audit --locked` | Look for known vulnerabilities in the dependencies. uv still calls this command experimental |
 | `frontend/` | `npm ci` | Install dependencies |
 | `frontend/` | `npm run lint` | Lint |
@@ -74,6 +75,8 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_RATE_LIMIT_PER_MINUTE` | API | Requests one application may send per minute, default 1200, or 0 for [no limit](#rate-limit) |
 | `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
 | `TASKFLOW_DEMO` | API | `true` lets anyone look around [without a password](#demo-sessions). Default: off |
+| `TASKFLOW_DOMAIN` | Compose | The name of a [public server](#public-server). Only `docker-compose.prod.yml` uses it, and requires it |
+| `TASKFLOW_DEMO_KEY` | Compose | The API key for the sample jobs of a public server |
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
 | `TASKFLOW_DASHBOARD_DIR` | API | The folder of the built dashboard. The image sets it. Without it, the API serves no dashboard |
 | `TASKFLOW_TRUSTED_PROXIES` | API | Addresses of proxies whose `X-Forwarded-For` header to believe, separated by commas. Default: none |
@@ -237,6 +240,24 @@ Except for an address on the same machine, browsers refuse the session cookie ov
 - The proxy opens all of the API, not only the dashboard: `/api/v1`, `/docs` and `/readyz` too.
 - Requests without a valid key are not [limited](#rate-limit). If strangers can reach the proxy, let it limit the requests, the connections and the time for headers of each address. Caddy needs a plugin to limit requests.
 - Give TaskFlow a host name of its own. Browsers send the admin's cookie to every port of the same name.
+
+### Public server
+
+`docker-compose.prod.yml` is added to the normal file on a server that anyone can reach. It puts Caddy in front, which gets the certificate, and starts two workers. In `.env`:
+
+```sh
+COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+TASKFLOW_DOMAIN=taskflow.example.com
+```
+
+**Set `COMPOSE_FILE`, or a plain `docker compose up` goes back to the normal setup.** With it, all commands in these documents work as they are, except those that use port 8000.
+
+- Only Caddy publishes ports: 80 and 443, on IPv4. Postgres, Redis and the API can only be reached from inside.
+- **Clients can't use `/api/v1` from outside.** Under `/api`, Caddy passes on only `/api/admin/v1`, and it answers `404` for `/docs`, `/openapi.json` and `/readyz`. The rules are in `Caddyfile`.
+- The file sets `TASKFLOW_DASHBOARD_ORIGINS` and `TASKFLOW_TRUSTED_PROXIES` itself, whatever `.env` says. Caddy has a fixed address in a network that only it and the API share, `172.30.80.0/24`.
+- Each container keeps at most 50 MB of logs.
+- For a [demo](#demo-sessions), set `TASKFLOW_DEMO=true`. For the sample jobs, also set `COMPOSE_PROFILES=demo`, and `TASKFLOW_DEMO_KEY` to a key of an application made for them.
+- After a change to `Caddyfile`, run `docker compose restart caddy`. Compose doesn't notice it.
 
 ## Dashboard
 
