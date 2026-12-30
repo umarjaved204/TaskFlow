@@ -1,0 +1,13 @@
+# Added to the two real files for the test. This stack has its own image and data, and answers only
+# this machine. It still needs ports 80 and 443.
+x-image: &image
+  image: taskflow-public
+
+services:
+  migrate: *image
+  api: *image
+  scheduler: *image
+  worker: *image
+  demo: *image
+  caddy:
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]
