@@ -86,6 +86,19 @@ jobs:
       - if: failure()
         run: docker compose logs
 
+  # Builds and runs the image on ARM64, the kind of machine that the public demo has.
+  public:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --locked
+      - run: uv run pytest tests/public
+
   # Apart from the tests, because a new entry in a public list can fail it without any change here.
   dependencies:
     runs-on: ubuntu-latest
