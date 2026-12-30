@@ -1,16 +1,18 @@
 """What covers every application: activity, the workers and the audit log."""
 
+import time
 from datetime import datetime
+from threading import Lock
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from psycopg.errors import QueryCanceled
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from taskflow.api.admin.auth import AdminRoute
+from taskflow.api.admin.auth import AdminRoute, CurrentAdmin, demo_allowed, limit_demo_analytics
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
 from taskflow.domain.states import JobStatus, WorkerState
@@ -96,15 +98,47 @@ class AnalyticsOut(BaseModel):
 
 
 @router.get("/overview")
+@demo_allowed
 def get_overview(request: Request) -> OverviewOut:
     """What is happening now, and how the attempts of the last hour ended."""
     with Session(request.app.state.engine) as session:
         return OverviewOut.model_validate(activity.overview(session))
 
 
-@router.get("/analytics", responses={503: {"model": ErrorBody}})
-def get_analytics(request: Request, period: Period = Period.DAY) -> AnalyticsOut:
+@router.get(
+    "/analytics",
+    responses={status: {"model": ErrorBody} for status in (429, 503)},
+    dependencies=[Depends(limit_demo_analytics)],
+)
+@demo_allowed
+def get_analytics(
+    request: Request, admin: CurrentAdmin, period: Period = Period.DAY
+) -> AnalyticsOut:
     """How the attempts that finished in the period up to now went."""
+    return _demo_analytics(request, period) if admin.read_only else _analytics(request, period)
+
+
+# A week can take seconds to work out. So all demo visitors share one result, worked out by one
+# request at a time, or a few of them could keep the whole API waiting.
+DEMO_ANALYTICS_SECONDS = 30
+_demo_analytics_lock = Lock()
+_demo_results: dict[Period, tuple[float, AnalyticsOut]] = {}
+
+
+def _demo_analytics(request: Request, period: Period) -> AnalyticsOut:
+    if not _demo_analytics_lock.acquire(timeout=3):
+        raise HTTPException(503, "The analytics are being worked out. Try again.")
+    try:
+        found = _demo_results.get(period)
+        if found is None or time.monotonic() - found[0] > DEMO_ANALYTICS_SECONDS:
+            result = _analytics(request, period)
+            found = _demo_results[period] = (time.monotonic(), result)
+        return found[1]
+    finally:
+        _demo_analytics_lock.release()
+
+
+def _analytics(request: Request, period: Period) -> AnalyticsOut:
     with Session(request.app.state.engine) as session:
         try:
             return AnalyticsOut.model_validate(activity.analytics(session, period))
@@ -115,6 +149,7 @@ def get_analytics(request: Request, period: Period = Period.DAY) -> AnalyticsOut
 
 
 @router.get("/workers")
+@demo_allowed
 def list_workers(
     request: Request, cursor: UUID | None = None, limit: Limit = 50
 ) -> Page[WorkerOut]:

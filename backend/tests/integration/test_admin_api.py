@@ -96,7 +96,8 @@ def test_every_changing_route_needs_the_token_and_the_origin(admin: TestClient) 
     changing = [
         (method, path)
         for method, path in routes(admin, f"{ADMIN}/")
-        if method != "get" and (method, path) != ("post", f"{ADMIN}/session")
+        if method != "get"
+        and (method, path) not in (("post", f"{ADMIN}/session"), ("post", f"{ADMIN}/session/demo"))
     ]
     assert len(changing) > 10
     for method, path in changing:

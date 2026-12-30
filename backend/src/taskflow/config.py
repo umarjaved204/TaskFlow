@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     api_threads: int = Field(default=20, ge=1)
     # From `taskflow.admin hash-password`. Without it, nobody can sign in to the dashboard.
     admin_password_hash: SecretStr = SecretStr("")
+    # Lets anyone read all jobs, with their payloads and results, without a password.
+    demo: bool = False
     # Where browsers open the dashboard, separated by commas.
     dashboard_origins: str = (
         "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173"

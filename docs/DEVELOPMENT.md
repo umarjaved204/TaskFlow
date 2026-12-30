@@ -73,6 +73,7 @@ Settings come from environment variables, then from `.env` in the repository roo
 | `TASKFLOW_MAX_UNFINISHED_JOBS_PER_APPLICATION` | API and scheduler | Default 10,000, or 0 for no limit. See [Job limit](#job-limit) |
 | `TASKFLOW_RATE_LIMIT_PER_MINUTE` | API | Requests one application may send per minute, default 1200, or 0 for [no limit](#rate-limit) |
 | `TASKFLOW_ADMIN_PASSWORD_HASH` | API | From `hash-password`. Without it, [admin sign-in](#admin-sign-in) is off |
+| `TASKFLOW_DEMO` | API | `true` lets anyone look around [without a password](#demo-sessions). Default: off |
 | `TASKFLOW_DASHBOARD_ORIGINS` | API | Where browsers open the dashboard, separated by commas. Default: ports 8000 and 5173 on `localhost` and `127.0.0.1` |
 | `TASKFLOW_DASHBOARD_DIR` | API | The folder of the built dashboard. The image sets it. Without it, the API serves no dashboard |
 | `TASKFLOW_TRUSTED_PROXIES` | API | Addresses of proxies whose `X-Forwarded-For` header to believe, separated by commas. Default: none |
@@ -180,6 +181,20 @@ To turn it on:
 - Known gap: through Docker's published port, all visitors seem to have one address. Five wrong passwords from anyone then block new sign-ins for up to 15 minutes. Open sessions keep working. The setup [behind HTTPS](#behind-https) closes this gap.
 - One password is checked at a time, because each check takes 32 MB. A second one at that moment gets `429`.
 - Hashes that begin with `scrypt:32768:8:1:` were made by an older version. They keep working, but guessing is three times as fast with them. Run `hash-password` again to get a stronger one, even for the same password.
+
+### Demo sessions
+
+With `TASKFLOW_DEMO=true`, `POST /api/admin/v1/session/demo` starts a session without a password, for a public demo. **Everyone can then read every application's jobs, with their payloads and results.** Never turn it on where a real application runs. It also needs the admin password to be set.
+
+- **A demo can change nothing.** It may only do what has the mark `@demo_allowed` in `taskflow/api/admin/`. Every other admin route answers `403`, also a new one that nobody has thought about. `require_admin(...)` checks this.
+- It cannot see the audit log or the list of API keys.
+- `test_demo.py` compares the marks with a list, and tries every admin route. To show visitors something new, add the mark and change the list.
+- A demo lasts an hour. Turning the setting off ends all of them, and so does a new admin password.
+- An address can start 10 in 15 minutes, and all addresses together 100. This is counted apart from sign-in attempts.
+- All demos share the analytics, which are worked out again after 30 seconds, by one request at a time. With 7 days of a job every 2 seconds (450,000 attempts), a week took 2 seconds on one laptop. Without sharing, 10 such requests at once all timed out on two CPU cores.
+- An address can send 600 requests a minute, of which 10 for analytics. As for the [other limit](#rate-limit), Redis counts them, and without Redis every request passes.
+- Starting one is not in the audit log, or strangers could fill it.
+- Older versions don't know that these sessions are read-only. See [going back](OPERATIONS.md#going-back-to-before-0032) before you run one.
 
 ### Behind HTTPS
 
@@ -336,7 +351,7 @@ An application can send 1,200 requests a minute to `/api/v1`. After that it gets
 - The API checks the key and counts the request before it reads the body. `KeyRoute` in `taskflow/api/auth.py` does this, and every `/api/v1` router needs it.
 - All keys of an application share one count. Applications do not affect each other.
 - A refused submission stores nothing and does not use up its idempotency key, so the client can send the same request again.
-- The dashboard, its admin API and the health endpoints are not limited. Neither are requests with a wrong key: there is no application to count them for.
+- The dashboard, its admin API and the health endpoints are not limited, apart from [demo sessions](#demo-sessions). Neither are requests with a wrong key: there is no application to count them for.
 - Redis holds one counter for each application and minute (`taskflow/broker/rate_limit.py`). Where two minutes meet, a client can briefly send up to twice the limit.
 - The limit protects the API from a client that sends too much. It is not a security control: **without Redis, every request passes.** If Redis hangs or stops, the requests of that moment wait a second or two for it, and then [none do](#dispatch) until it is back.
 

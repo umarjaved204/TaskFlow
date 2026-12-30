@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from taskflow.api.admin.auth import AdminRoute
+from taskflow.api.admin.auth import AdminRoute, demo_allowed
 from taskflow.api.admin.paging import Limit, Page, to_page
 from taskflow.api.errors import ErrorBody
 from taskflow.db.models import Application
@@ -83,6 +83,7 @@ def create_application(request: Request, body: ApplicationCreate) -> Application
 
 
 @router.get("")
+@demo_allowed
 def list_applications(
     request: Request, cursor: UUID | None = None, limit: Limit = 50
 ) -> Page[ApplicationOut]:
@@ -92,6 +93,7 @@ def list_applications(
 
 
 @router.get("/{application_id}")
+@demo_allowed
 def get_application(application: ChosenApplication) -> ApplicationOut:
     return ApplicationOut.model_validate(application)
 

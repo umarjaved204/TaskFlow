@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from taskflow.api.admin.applications import ACTOR, ChosenApplication
-from taskflow.api.admin.auth import AdminRoute
+from taskflow.api.admin.auth import AdminRoute, demo_allowed
 from taskflow.api.admin.paging import Limit
 from taskflow.api.errors import ErrorBody
 from taskflow.api.v1 import jobs, queues, schedules
@@ -41,6 +41,7 @@ class CountedQueueList(BaseModel):
 
 
 @router.get("/queues")
+@demo_allowed
 def list_queues(request: Request, application: ChosenApplication) -> CountedQueueList:
     with Session(request.app.state.engine) as session:
         found = list_queues_with_counts(session, application.id)
@@ -48,6 +49,7 @@ def list_queues(request: Request, application: ChosenApplication) -> CountedQueu
 
 
 @router.get("/queues/{name}")
+@demo_allowed
 def get_queue(request: Request, application: ChosenApplication, name: Name) -> queues.QueueOut:
     return queues.get_queue(request, application.id, name)
 
@@ -71,6 +73,7 @@ def resume_queue(request: Request, application: ChosenApplication, name: Name) -
 
 
 @router.get("/jobs")
+@demo_allowed
 def list_jobs(
     request: Request,
     application: ChosenApplication,
@@ -84,11 +87,13 @@ def list_jobs(
 
 
 @router.get("/jobs/{job_id}")
+@demo_allowed
 def get_job(request: Request, application: ChosenApplication, job_id: UUID) -> jobs.JobOut:
     return jobs.get_job(request, application.id, job_id)
 
 
 @router.get("/jobs/{job_id}/attempts")
+@demo_allowed
 def list_attempts(
     request: Request, application: ChosenApplication, job_id: UUID
 ) -> jobs.AttemptList:
@@ -117,11 +122,13 @@ def retry_job(request: Request, application: ChosenApplication, job_id: UUID) ->
 
 
 @router.get("/schedules")
+@demo_allowed
 def list_schedules(request: Request, application: ChosenApplication) -> schedules.ScheduleList:
     return schedules.list_schedules(request, application.id)
 
 
 @router.get("/schedules/{name}")
+@demo_allowed
 def get_schedule(
     request: Request, application: ChosenApplication, name: Name
 ) -> schedules.ScheduleOut:

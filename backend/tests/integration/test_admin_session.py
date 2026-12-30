@@ -218,7 +218,7 @@ def test_changing_requests_need_the_origin_and_the_token(client: TestClient) -> 
     assert client.delete(URL, headers={**ORIGIN, **token}).status_code == 204
 
 
-def test_every_admin_route_but_sign_in_needs_a_session(
+def test_every_admin_route_but_sign_in_and_the_demo_needs_a_session(
     client: TestClient, new_app: Callable[[], dict[str, str]]
 ) -> None:
     """Reads the routes from the app, so that a new one cannot be forgotten."""
@@ -226,7 +226,8 @@ def test_every_admin_route_but_sign_in_needs_a_session(
         (method, path)
         for path, methods in client.get("/openapi.json").json()["paths"].items()
         for method in methods
-        if path.startswith("/api/admin/") and (method, path) != ("post", URL)
+        if path.startswith("/api/admin/")
+        and (method, path) not in (("post", URL), ("post", f"{URL}/demo"))
     ]
     assert ("delete", URL) in routes
     for method, path in routes:

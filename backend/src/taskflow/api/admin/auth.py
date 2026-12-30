@@ -1,15 +1,40 @@
+from collections.abc import Callable
 from hmac import compare_digest
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
+from taskflow.api.auth import limit_requests
 from taskflow.api.checked_route import CheckedRoute
 from taskflow.db.models import AdminSession
 from taskflow.services.admin_sessions import find_session
 
 COOKIE = "taskflow_admin"
+
+# Of one address, over all its demo sessions.
+DEMO_REQUESTS_PER_MINUTE = 600
+DEMO_ANALYTICS_PER_MINUTE = 10
+_demo_endpoints: set[Callable[..., Any]] = set()
+
+
+def demo_allowed[F: Callable[..., Any]](endpoint: F) -> F:
+    """Marks what a demo visitor may do. Every admin route without this refuses them."""
+    _demo_endpoints.add(endpoint)
+    return endpoint
+
+
+def _check_demo(request: Request) -> None:
+    address = client_address(request)
+    message = "Too many requests from this address in this minute."
+    limit_requests(request, f"demo:{address}", DEMO_REQUESTS_PER_MINUTE, message)
+    if request.scope["endpoint"] not in _demo_endpoints:
+        raise HTTPException(403, "The demo is read-only and does not show this.")
+
+
+def client_address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def check_origin(request: Request) -> None:
@@ -35,12 +60,14 @@ def require_admin(
     if token is not None and password is not None:
         with Session(request.app.state.engine) as session:
             found = find_session(session, token, password)
-    if found is None:
+    if found is None or (found.read_only and not request.app.state.settings.demo):
         raise HTTPException(401, "Sign in first.")
     if request.method not in ("GET", "HEAD"):
         check_origin(request)
         if not compare_digest((csrf_token or "").encode(), found.csrf_token.encode()):
             raise HTTPException(403, "The CSRF token is missing or wrong.")
+    if found.read_only:
+        _check_demo(request)
     return found
 
 
@@ -55,3 +82,11 @@ class AdminRoute(CheckedRoute):
 
 
 CurrentAdmin = Annotated[AdminSession, Depends(require_admin)]
+
+
+def limit_demo_analytics(request: Request, admin: CurrentAdmin) -> None:
+    """They read every attempt of the period, so they cost far more than other requests."""
+    if admin.read_only:
+        caller = f"demo-analytics:{client_address(request)}"
+        message = "The demo limits how often analytics are worked out. Try again in a minute."
+        limit_requests(request, caller, DEMO_ANALYTICS_PER_MINUTE, message)

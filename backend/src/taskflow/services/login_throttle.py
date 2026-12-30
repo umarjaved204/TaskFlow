@@ -10,6 +10,8 @@ from taskflow.services.errors import TooManyAttemptsError
 WINDOW = timedelta(minutes=15)
 ADDRESS_LIMIT = 5
 OVERALL_LIMIT = 100
+DEMO_ADDRESS_LIMIT = 10
+DEMO_OVERALL_LIMIT = 100
 _OVERALL = "overall"
 
 
@@ -24,8 +26,22 @@ def count_attempt(session: Session, address: str) -> None:
     other. A refused attempt must roll back: it then uses up nothing, so one address cannot reach
     the overall limit alone.
     """
+    limits = ((_key(address), ADDRESS_LIMIT), (_OVERALL, OVERALL_LIMIT))
+    _count(session, limits, "Too many sign-in attempts. Try again in 15 minutes.")
+
+
+def count_demo(session: Session, address: str) -> None:
+    """Count one new demo session, apart from sign-in attempts, or raise TooManyAttemptsError."""
+    limits = (
+        (f"demo:{_key(address)}", DEMO_ADDRESS_LIMIT),
+        (f"demo:{_OVERALL}", DEMO_OVERALL_LIMIT),
+    )
+    _count(session, limits, "Too many demos were started. Try again in 15 minutes.")
+
+
+def _count(session: Session, limits: tuple[tuple[str, int], ...], message: str) -> None:
     # Always the address first, so that two attempts cannot deadlock.
-    for key, limit in ((_key(address), ADDRESS_LIMIT), (_OVERALL, OVERALL_LIMIT)):
+    for key, limit in limits:
         is_over = LoginThrottle.window_started_at <= func.now() - WINDOW
         attempts = session.execute(
             insert(LoginThrottle)
@@ -42,7 +58,7 @@ def count_attempt(session: Session, address: str) -> None:
             .returning(LoginThrottle.attempts)
         ).scalar_one()
         if attempts > limit:
-            raise TooManyAttemptsError("Too many sign-in attempts. Try again in 15 minutes.")
+            raise TooManyAttemptsError(message)
 
 
 def clear_attempts(session: Session, address: str) -> None:
