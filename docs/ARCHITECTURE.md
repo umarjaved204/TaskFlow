@@ -98,7 +98,7 @@ The order within a queue is by priority and waiting time, but it is not strict.
 | Leases in Postgres | Who owns a job changes in the same transaction as its state | Locks in Redis, which could disagree with it |
 | One process for each slot | Python can't stop a thread. A process can be killed at a timeout | Threads or `asyncio`, whose timeouts blocking code ignores |
 | Child processes start with `spawn` | A forked child could inherit locks and connections in use. It also works the same on Windows and Linux | `fork` |
-| Each claim locks its queue | A pause or limit then holds exactly. The cost is a top speed of [about 100 job starts a second for each queue](LOAD_TEST.md), measured on a laptop | Checks without a lock, which could start a job just after a pause |
+| Each claim locks its queue | A pause or limit then holds exactly. The cost is a top speed of [about 95 job starts a second for each queue](LOAD_TEST.md), measured on a laptop | Checks without a lock, which could start a job just after a pause |
 | Priorities age: one level is worth 60 seconds | Low priorities always get their turn. The cost is that priority 9 overtakes only 9 minutes of waiting | Strict priorities, which can starve jobs |
 | Ordinary routes in threads, not `async` | Simple transactions, and a slow query doesn't hold up other requests | `async` throughout |
 | The dashboard asks again every 2 seconds | Nothing to reconnect after a restart | WebSockets |

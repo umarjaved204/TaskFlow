@@ -2,7 +2,9 @@
 
 A distributed background job processing platform: applications submit jobs over a REST API, and independent worker processes run them and store the results.
 
-![The Overview screen: running jobs, busy slots and the last hour](docs/images/overview.png)
+**In 80 seconds:** a worker is killed in the middle of a job, and another one finishes it. It is a recording of the real system. Waits are sped up only where it says so. There is no sound.
+
+https://github.com/user-attachments/assets/572bbf6b-694b-4c21-843e-2235fbefeae0
 
 - **Jobs are not lost.** Failed jobs are retried, and jobs come back by themselves after a worker crash or a Redis restart.
 - **Jobs run when you want.** Now, at a set time, or again and again on a cron schedule. Queues can be paused and limited.
@@ -100,6 +102,8 @@ To run more workers: `docker compose up --detach --scale worker=3`. To keep a wo
 ## Dashboard
 
 Open <http://127.0.0.1:8000> and sign in with [the password you set](docs/DEVELOPMENT.md#admin-sign-in). There is one admin, who sees every application, including its payloads and results. The screens refresh every 2 seconds, and Analytics every 30.
+
+![The Overview screen: running jobs, busy slots and the last hour](docs/images/overview.png)
 
 | | |
 |---|---|

@@ -1,0 +1,15 @@
+# Added to docker-compose.yml for the recording: its own image and data, and no published ports.
+x-image: &image
+  image: taskflow-video
+
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  migrate: *image
+  api:
+    <<: *image
+    ports: !reset []
+  scheduler: *image
+  worker: *image
