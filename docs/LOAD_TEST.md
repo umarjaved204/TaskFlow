@@ -2,7 +2,7 @@
 
 How fast TaskFlow was on one laptop, what held it back, and what makes it faster. **These numbers are not a promise for other machines.** Run the test on yours: one command does it, see [How it was measured](#how-it-was-measured).
 
-- **One queue starts about 95 jobs a second,** however many workers there are. Its jobs start one after another.
+- **One queue starts about 95 jobs a second,** with 4 or more workers. Its jobs start one after another.
 - **Eight queues reach about 200 a second** on this laptop.
 - **One API process accepts about 50 jobs a second.** Its CPU is the limit.
 - **A job waits about 35 ms for a free worker** when 30 arrive each second.
