@@ -243,7 +243,7 @@ Except for an address on the same machine, browsers refuse the session cookie ov
 
 ### Public server
 
-`docker-compose.prod.yml` is added to the normal file on a server that anyone can reach. It puts Caddy in front, which gets the certificate, and starts two workers. In `.env`:
+`docker-compose.prod.yml` is added to the normal file on a server that anyone can reach. It puts Caddy in front, which gets the certificate, and starts two workers. [DEPLOY.md](DEPLOY.md) is the full guide. In `.env`:
 
 ```sh
 COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml

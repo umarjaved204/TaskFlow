@@ -153,6 +153,7 @@ A job is `scheduled`, `pending`, `queued`, `running`, `retrying`, `completed`, `
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | How it is built and why, what happens when a part fails, and its limits |
 | [Operations](docs/OPERATIONS.md) | Backup and restore, upgrades, handling more jobs, and finding out what is wrong |
+| [Public demo](docs/DEPLOY.md) | How to put a read-only demo on a free server, step by step |
 | [Development](docs/DEVELOPMENT.md) | Every feature in detail, configuration, tests and migrations |
 | [Load test](docs/LOAD_TEST.md) | How fast it was on one laptop, and how to make it faster |
 | [Security](SECURITY.md) | Who is trusted, known risks, and how to report a vulnerability |

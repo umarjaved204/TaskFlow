@@ -4,6 +4,8 @@ How to run TaskFlow: back it up, upgrade it, make it handle more, and find out w
 
 Run the commands from the repository's folder in a POSIX shell. **On Windows, use Git Bash.** Windows PowerShell 5.1 damages backups made with `>`.
 
+For a public server, [DEPLOY.md](DEPLOY.md) goes from an empty machine to a running demo.
+
 ## Everyday commands
 
 | To | Run |

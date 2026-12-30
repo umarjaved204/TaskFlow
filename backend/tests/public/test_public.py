@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import shutil
 import socket
 import ssl
 import subprocess
@@ -237,3 +238,36 @@ def test_an_invented_address_avoids_no_limit(stack: Stack, visitor: Client) -> N
     assert len(addresses) == 6
     assert CADDY not in addresses  # the API sees who asked Caddy
     assert not any(address.startswith(INVENTED) for address in addresses)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+def test_the_backup_script_keeps_the_newest_seven(stack: Stack, tmp_path: Path) -> None:
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    for day in range(1, 9):
+        (folder / f"taskflow-2020010{day}T030000Z.dump").write_text("old")
+    files = [str(ROOT / file) for file in FILES]
+    env = {
+        **stack.env,
+        "HOME": tmp_path.as_posix(),
+        "COMPOSE_PROJECT_NAME": PROJECT,
+        "COMPOSE_FILE": os.pathsep.join(files),
+    }
+    script = (ROOT / "deploy" / "backup.sh").as_posix()
+
+    def back_up() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["sh", script], env=env, capture_output=True, text=True)  # noqa: S603, S607
+
+    done = back_up()
+    assert done.returncode == 0, done.stderr
+    kept = sorted(path.name for path in folder.glob("taskflow-*.dump"))
+    assert len(kept) == 7
+    assert kept[0] == "taskflow-20200103T030000Z.dump"
+    latest = (folder / "latest.dump").read_bytes()
+    assert latest == (folder / kept[-1]).read_bytes()
+    assert latest.startswith(b"PGDMP")
+
+    env["COMPOSE_PROJECT_NAME"] = "taskflow-nothing"  # Postgres is not running there
+    assert back_up().returncode != 0
+    assert sorted(path.name for path in folder.glob("taskflow-*.dump")) == kept
+    assert (folder / "latest.dump").read_bytes() == latest
