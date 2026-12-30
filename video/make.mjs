@@ -122,7 +122,8 @@ scene(jobAt, panel('layer-job', play('job', jobAt, fast2, 0, SPEED)
   + frame('job', boxes.ranOn, doneAt + 2.6, 0, `Not ${facts.killed}, the killed worker`)))
 const down = -(boxes.ranOn[1] - clips.job.y - 40)
 moves.push(`tl.fromTo('#layer-job', { y: 0 }, { y: ${down}, duration: 1.4, ease: 'sine.inOut' }, ${doneAt + 1.2})`)
-caption(32, deadAt, 'Now we kill the worker, in the middle of the job')
+caption(32, 42, 'Now we kill the worker, in the middle of the job')
+caption(42, deadAt, 'The worker is gone, but nothing has noticed yet')
 caption(deadAt, jobAt, '30 seconds of silence: the worker shows as dead, and the job’s lease has expired')
 caption(jobAt, 60, 'The other worker runs it again', 'A job can run more than once, so handlers must be safe to repeat')
 const labels = [[42, fast1], [jobAt, fast2]]
@@ -130,7 +131,7 @@ const labels = [[42, fast1], [jobAt, fast2]]
 // 6. Measured speed, from docs/LOAD_TEST.md
 scene(60, `<div class="numbers">
   <div><b>About 200</b>small jobs a second<br>8 workers, 8 queues</div>
-  <div><b>About 100</b>small jobs a second<br>8 workers, 1 queue</div></div>
+  <div><b>About 95</b>small jobs a second<br>8 workers, 1 queue</div></div>
   <p class="print">Measured on 30 December 2026 on one laptop: Intel Core i5-1235U, 16 GB,<br>
   Windows 11 with Docker Desktop. Commit 5f7e82a. Other machines will differ.</p>`)
 

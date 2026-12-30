@@ -2,7 +2,7 @@
 
 How fast TaskFlow was on one laptop, what held it back, and what makes it faster. **These numbers are not a promise for other machines.** Run the test on yours: one command does it, see [How it was measured](#how-it-was-measured).
 
-- **One queue starts about 100 jobs a second,** however many workers there are. Its jobs start one after another.
+- **One queue starts about 95 jobs a second,** however many workers there are. Its jobs start one after another.
 - **Eight queues reach about 200 a second** on this laptop.
 - **One API process accepts about 50 jobs a second.** Its CPU is the limit.
 - **A job waits about 35 ms for a free worker** when 30 arrive each second.
@@ -78,7 +78,7 @@ About 6,700 old jobs were deleted per second. All that were due went, and no oth
 ## How to go faster
 
 1. **Work out how many slots your jobs need.** Slots divided by the seconds a job takes is the most they can finish each second: 8 slots and jobs of 2 seconds give 4. Most real jobs take far longer than the ones here, so slots run out first. Add workers with `docker compose up --detach --scale worker=4`.
-2. **Split a queue that has to start close to 100 jobs a second.** More workers don't help there: going from 4 to 8 changed nothing with one queue. With 4 workers, 8 queues finished nearly twice as many jobs as one did.
+2. **Split a queue that has to start close to 95 jobs a second.** More workers don't help there: going from 4 to 8 changed nothing with one queue. With 4 workers, 8 queues finished nearly twice as many jobs as one did.
 3. **Stop adding workers when the CPU is busy.** With 8 queues, going from 4 to 8 workers gave less than a fifth more on this laptop. Jobs that mostly wait, for example for another service, leave room for more slots than jobs that compute.
 4. **Send fewer, larger jobs** if submissions are the limit. By default, an application may send only [20 requests a second](DEVELOPMENT.md#rate-limit) anyway, which is less than the API can take.
 
