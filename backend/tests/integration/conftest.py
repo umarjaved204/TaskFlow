@@ -147,15 +147,17 @@ def run_api(tmp_path: Path) -> Callable[..., AbstractContextManager[tuple[str, P
 
     @contextmanager
     def run(**env: str) -> Iterator[tuple[str, Path]]:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", int(env.get("TASKFLOW_API_PORT", 0))))
-            port = probe.getsockname()[1]
+        port = env.get("TASKFLOW_API_PORT")
+        if port is None:  # Linux refuses to probe a port that a server has just left
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = str(probe.getsockname()[1])
         base = f"http://127.0.0.1:{port}"
         log = tmp_path / "server.log"
         with log.open("wb") as stream:
             server = subprocess.Popen(
                 [sys.executable, "-m", "taskflow.api"],
-                env={**os.environ, "TASKFLOW_API_PORT": str(port), **env},
+                env={**os.environ, "TASKFLOW_API_PORT": port, **env},
                 stdout=stream,
                 stderr=stream,
             )
